@@ -259,7 +259,8 @@ fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
             cr.set_source_rgb(PINK.0, PINK.1, PINK.2);
             cr.set_line_width(2.0);
             cr.set_dash(&[4.0, 3.0], 0.0);
-            let ly = y + kh * m.clamp(0.0, 1.0);
+            // Depth is drawn from the bottom up, so the line is measured from the bottom too.
+            let ly = y + kh * (1.0 - m.clamp(0.0, 1.0));
             cr.move_to(x + 4.0, ly);
             cr.line_to(x + kw - 4.0, ly);
             let _ = cr.stroke();

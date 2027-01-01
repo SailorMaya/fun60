@@ -310,6 +310,14 @@ impl Colors {
         self.status.set_label(&text);
     }
 
+    /// The keyboard went away: read the slot again when it's back.
+    pub fn reset(&self) {
+        *self.data.borrow_mut() = None;
+        *self.stored.borrow_mut() = None;
+        self.view.clear_selection();
+        self.refresh_view();
+    }
+
     pub fn update(&self, s: &Snapshot) {
         self.view.set_key_names(&s.key_names);
         let first = self.stored.borrow().is_none() && self.data.borrow().is_none();

@@ -12,6 +12,15 @@ use serde::{Deserialize, Serialize};
 
 pub const REPO: &str = "SailorMaya/fun60";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The running version; debug builds can pretend another with FUN60_PRETEND_VERSION.
+pub fn current_version() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("FUN60_PRETEND_VERSION") {
+        return v;
+    }
+    VERSION.to_string()
+}
 /// Where this copy was built from, for "Update now".
 pub const SOURCE_DIR: &str = env!("CARGO_MANIFEST_DIR");
 

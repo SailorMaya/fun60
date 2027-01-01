@@ -44,6 +44,8 @@ pub enum Cmd {
     EditKeys(Vec<u8>, KeyEdit),
     Depth(bool),
     Backup,
+    /// Answered with `Event::Idle` once every command before it is done (self-tests).
+    Ping,
     SetSleep(Sleep),
     /// Read a stored per-key color slot.
     LoadColors(u8),
@@ -94,6 +96,7 @@ pub enum Event {
     Error(String),
     Depth { pos: u8, mm: f32 },
     BackupSaved(PathBuf),
+    Idle,
     /// Macro slots as read from the keyboard (all of them, or the one just saved).
     Macros(Vec<Macro>),
     /// A stored color slot's contents, RGB per matrix position.
@@ -348,6 +351,13 @@ pub fn keeps_fn(s: &Snapshot, pos: u8, action: &str) -> bool {
         return true;
     }
     fn_keys(s).iter().any(|&p| p != pos)
+}
+
+/// Whether writing `raw` to base-layer `pos` of `base` (raw slots) leaves no Fn key.
+pub fn removes_last_fn(base: &[[u8; 4]], named: &[bool], pos: u8, raw: [u8; 4]) -> bool {
+    use iot_driver::key_action::KeyAction;
+    let is_fn = |r: [u8; 4]| KeyAction::from_config_bytes(r) == KeyAction::Fn;
+    !is_fn(raw) && !base.iter().enumerate().any(|(i, &r)| i != pos as usize && named.get(i) == Some(&true) && is_fn(r))
 }
 
 pub const LAST_FN_KEY: &str = "At least one key has to stay Fn, or the Fn layer can't be reached. Make another key Fn first.";
@@ -653,7 +663,15 @@ impl Worker {
                 let mut out = Vec::new();
                 for slot in 0..MACRO_SLOTS {
                     self.send(Event::Progress(format!("Reading macro {}/{MACRO_SLOTS}…", slot + 1)));
-                    out.push(self.read_macro(slot)?);
+                    match self.read_macro(slot) {
+                        Ok(m) => out.push(m),
+                        Err(e) => {
+                            // An empty list tells the Macros page the read failed.
+                            self.send(Event::Progress(String::new()));
+                            self.send(Event::Macros(Vec::new()));
+                            return Err(e.context("reading the macros"));
+                        }
+                    }
                 }
                 self.send(Event::Progress(String::new()));
                 self.send(Event::Macros(out));
@@ -708,32 +726,32 @@ impl Worker {
             Cmd::SetActuationAll(raw) => {
                 self.kb()?.set_actuation_all(TravelDepth::from_raw(raw))?;
                 std::thread::sleep(MAGNETISM_SETTLE);
-                self.verify("actuation point", |s| all_named(s, |t, i| t.press[i] == raw))
+                self.verify("actuation point", |s| all_named(s, |t, i| t.press.get(i) == Some(&raw)))
             }
             Cmd::SetReleaseAll(raw) => {
                 self.kb()?.set_release_all(TravelDepth::from_raw(raw))?;
                 std::thread::sleep(MAGNETISM_SETTLE);
-                self.verify("release point", |s| all_named(s, |t, i| t.lift[i] == raw))
+                self.verify("release point", |s| all_named(s, |t, i| t.lift.get(i) == Some(&raw)))
             }
             Cmd::SetRapidTriggerAll(on) => {
                 self.kb()?.set_rapid_trigger_all(on)?;
                 std::thread::sleep(MAGNETISM_SETTLE);
                 self.verify("Rapid Trigger setting", |s| {
-                    all_named(s, |t, i| (t.modes[i] & 0x80 != 0) == on)
+                    all_named(s, |t, i| t.modes.get(i).is_some_and(|m| (m & 0x80 != 0) == on))
                 })
             }
             Cmd::SetRtPressAll(raw) => {
                 self.kb()?.set_rt_press_all(TravelDepth::from_raw(raw))?;
                 std::thread::sleep(MAGNETISM_SETTLE);
                 self.verify("Rapid Trigger press distance", |s| {
-                    all_named(s, |t, i| t.rt_press[i] == raw)
+                    all_named(s, |t, i| t.rt_press.get(i) == Some(&raw))
                 })
             }
             Cmd::SetRtLiftAll(raw) => {
                 self.kb()?.set_rt_lift_all(TravelDepth::from_raw(raw))?;
                 std::thread::sleep(MAGNETISM_SETTLE);
                 self.verify("Rapid Trigger release distance", |s| {
-                    all_named(s, |t, i| t.rt_lift[i] == raw)
+                    all_named(s, |t, i| t.rt_lift.get(i) == Some(&raw))
                 })
             }
             Cmd::EditKeys(keys, edit) => {
@@ -757,6 +775,10 @@ impl Worker {
                 } else if !on {
                     self.stop_depth();
                 }
+                Ok(())
+            }
+            Cmd::Ping => {
+                self.send(Event::Idle);
                 Ok(())
             }
             Cmd::Backup => {
@@ -797,15 +819,33 @@ impl Worker {
             }
             Cmd::PlanRestore(backup) => {
                 self.refresh()?;
-                let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
-                let cur = self.with_extras(cur, &backup);
-                let changes = crate::restore::plan(&cur, &backup).into_iter().map(|c| c.describe(&cur)).collect();
+                let home = self.snap.as_ref().map(|s| s.profile).ok_or_else(|| anyhow!("not connected"))?;
+                // A backup of another profile is compared with that profile, as restoring
+                // switches there first; then the keyboard goes back to the profile it was on.
+                let other = backup.profile != home;
+                if other {
+                    self.switch_profile(backup.profile)?;
+                }
+                let planned = (|| -> Result<Vec<String>> {
+                    let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+                    let cur = self.with_extras(cur, &backup);
+                    Ok(crate::restore::plan(&cur, &backup).into_iter().map(|c| c.describe(&cur)).collect())
+                })();
+                if other {
+                    self.switch_profile(home)?;
+                }
+                let mut changes = planned?;
+                if other {
+                    changes.insert(0, format!("Switch to profile {} (the backup's profile)", backup.profile + 1));
+                }
                 self.send(Event::RestorePlan { changes, backup });
                 Ok(())
             }
             Cmd::Restore(backup) => self.restore(&backup),
             Cmd::FactoryReset => {
-                self.backup(false);
+                // The dialog promises a backup first: no backup, no reset.
+                let path = self.backup_file(false).map_err(|e| anyhow!("Backup failed, so the keyboard was not reset: {e:#}"))?;
+                self.send(Event::BackupSaved(path));
                 self.send(Event::Progress("Resetting the keyboard…".into()));
                 self.kb()?.reset()?;
                 std::thread::sleep(Duration::from_secs(3));
@@ -875,6 +915,13 @@ impl Worker {
         Ok(())
     }
 
+    fn switch_profile(&mut self, p: u8) -> Result<()> {
+        let profile = Profile::try_from(p).map_err(|_| anyhow!("bad profile {p}"))?;
+        self.kb()?.set_profile(profile)?;
+        std::thread::sleep(MAGNETISM_SETTLE);
+        self.refresh()
+    }
+
     fn restore(&mut self, backup: &Snapshot) -> Result<()> {
         use crate::restore::Change;
         use iot_driver::key_action::KeyAction;
@@ -894,9 +941,23 @@ impl Worker {
         let changes = crate::restore::plan(&cur, backup);
         let total = changes.len();
         let mut failed = Vec::new();
+        // The base layer as it is on the keyboard while restoring, so no write can
+        // remove the last Fn key, even if an earlier write that adds one failed.
+        let mut base_now: Vec<[u8; 4]> = cur.keymap.as_ref().map(|k| k.base.iter().map(|s| s.raw).collect()).unwrap_or_default();
+        let named: Vec<bool> = cur.key_names.iter().map(|n| !n.is_empty()).collect();
         for (n, ch) in changes.iter().enumerate() {
             self.send(Event::Progress(format!("Restoring {}/{total}: {}", n + 1, ch.describe(&cur))));
-            let triggers = if let Change::Triggers(keys) = ch { Some(self.write_triggers(keys)) } else { None };
+            let last_fn = match ch {
+                Change::Key { pos, layer: KeyLayer::Base, raw } => removes_last_fn(&base_now, &named, *pos, *raw),
+                _ => false,
+            };
+            let triggers = if last_fn {
+                Some(Err(anyhow!("skipped, it would leave no Fn key")))
+            } else if let Change::Triggers(keys) = ch {
+                Some(self.write_triggers(keys))
+            } else {
+                None
+            };
             let kb = self.kb()?;
             let r: Result<()> = triggers.unwrap_or_else(|| (|| {
                 match ch {
@@ -931,6 +992,11 @@ impl Worker {
                 }
                 Ok(())
             })());
+            if let (Ok(()), Change::Key { pos, layer: KeyLayer::Base, raw }) = (&r, ch) {
+                if let Some(slot) = base_now.get_mut(*pos as usize) {
+                    *slot = *raw;
+                }
+            }
             if ch.touches_magnetism() {
                 std::thread::sleep(Duration::from_millis(60));
             }
@@ -946,8 +1012,17 @@ impl Worker {
             .into_iter()
             .filter(|c| !matches!(c, Change::NotRestorable(_)))
             .count();
+        // The Key colors and Macros pages show what they read earlier: send the new state.
+        if let Some(colors) = &now.colors {
+            for (slot, data) in colors.iter().enumerate() {
+                self.send(Event::Colors { slot: slot as u8, data: data.clone() });
+            }
+        }
+        if let Some(m) = &now.macros {
+            self.send(Event::Macros(m.clone()));
+        }
         if failed.is_empty() && left == 0 {
-            self.send(Event::Saved(format!("Backup restored ({total} changes)")));
+            self.send(Event::Saved(format!("Backup restored ({total} change{})", if total == 1 { "" } else { "s" })));
         } else {
             let mut msg = format!("Restore finished with {} problem(s)", failed.len() + left);
             if !failed.is_empty() {
@@ -1095,44 +1170,53 @@ impl Worker {
     }
 
     fn backup(&mut self, automatic: bool) {
-        let result = (|| -> Result<PathBuf> {
-            let mut snap = match (&self.snap, automatic) {
-                (Some(s), true) => s.clone(),
-                _ => self.read_snapshot()?,
-            };
-            snap.colors = self.read_colors().ok();
-            snap.macros = self.read_macros().ok();
-            let dir = backup_dir();
-            std::fs::create_dir_all(&dir)?;
-            let now = gtk::glib::DateTime::now_local()?;
-            if automatic {
-                let today = now.format("%Y-%m-%d")?.to_string();
-                let exists = std::fs::read_dir(&dir)?
-                    .flatten()
-                    .any(|e| e.file_name().to_string_lossy().starts_with(&today));
-                if exists {
-                    return Err(anyhow!("already backed up today"));
-                }
-            }
-            let path = dir.join(format!("{}.json", now.format("%Y-%m-%d_%H%M%S")?));
-            std::fs::write(&path, serde_json::to_string_pretty(&snap)?)?;
-            Ok(path)
-        })();
+        let result = self.backup_file(automatic);
         match result {
             Ok(p) => self.send(Event::BackupSaved(p)),
             Err(e) if automatic && e.to_string().contains("already backed up") => {}
             Err(e) => self.send(Event::Error(format!("Backup failed: {e:#}"))),
         }
     }
+
+    /// Write a backup file. Automatic backups happen once a day at most and may leave
+    /// out the color slots and macros if they can't be read; manual ones (and the one
+    /// before a factory reset) fail instead.
+    fn backup_file(&mut self, automatic: bool) -> Result<PathBuf> {
+        let dir = backup_dir();
+        std::fs::create_dir_all(&dir)?;
+        let now = gtk::glib::DateTime::now_local()?;
+        if automatic {
+            let today = now.format("%Y-%m-%d")?.to_string();
+            let exists = std::fs::read_dir(&dir)?.flatten().any(|e| e.file_name().to_string_lossy().starts_with(&today));
+            if exists {
+                return Err(anyhow!("already backed up today"));
+            }
+        }
+        let mut snap = match (&self.snap, automatic) {
+            (Some(s), true) => s.clone(),
+            _ => self.read_snapshot()?,
+        };
+        if automatic {
+            snap.colors = self.read_colors().ok();
+            snap.macros = self.read_macros().ok();
+        } else {
+            snap.colors = Some(self.read_colors().context("reading the color slots")?);
+            snap.macros = Some(self.read_macros().context("reading the macros")?);
+        }
+        let path = dir.join(format!("{}.json", now.format("%Y-%m-%d_%H%M%S")?));
+        std::fs::write(&path, serde_json::to_string_pretty(&snap)?)?;
+        Ok(path)
+    }
 }
 
 /// True when `check` holds for every matrix position that has a key.
+/// Checks must use `.get(i)`: the tables can be shorter than the key list.
 fn all_named(s: &Snapshot, check: impl Fn(&Triggers, usize) -> bool) -> bool {
     let Some(t) = s.triggers.as_ref() else { return false };
     s.key_names
         .iter()
         .enumerate()
-        .filter(|(i, n)| !n.is_empty() && *i < t.press.len())
+        .filter(|(_, n)| !n.is_empty())
         .all(|(i, _)| check(t, i))
 }
 
@@ -1218,6 +1302,17 @@ mod tests {
         // Making another key Fn first, then the old one may change.
         s.keymap.as_mut().unwrap().base[3] = slot(fn_raw);
         assert!(keeps_fn(&s, 2, "CapsLock"));
+    }
+
+    #[test]
+    fn restore_never_removes_the_last_fn_key() {
+        let fnr = [10, 1, 0, 0];
+        let caps = [0, 0, 57, 0];
+        let named = [false, true, true];
+        // Slot 0 is no key: an Fn action there doesn't count.
+        assert!(removes_last_fn(&[fnr, caps, fnr], &named, 2, caps));
+        assert!(!removes_last_fn(&[[0; 4], fnr, fnr], &named, 2, caps));
+        assert!(!removes_last_fn(&[[0; 4], caps, fnr], &named, 2, fnr));
     }
 
     #[test]

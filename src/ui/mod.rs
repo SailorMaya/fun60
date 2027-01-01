@@ -270,6 +270,7 @@ impl Ui {
                 self.list.set_sensitive(false);
                 self.actuation.stop_live();
                 self.macros.reset();
+                self.colors.reset();
                 *self.ctx.snap.borrow_mut() = None;
             }
             Event::Snapshot(s) => {
@@ -308,6 +309,14 @@ impl Ui {
                 self.colors.colors(slot, data);
             }
             Event::Progress(msg) => self.title.set_subtitle(&msg),
+            Event::Idle => {
+                // Only self-tests ping: quit when their commands are all done.
+                #[cfg(debug_assertions)]
+                if std::env::var_os("FUN60_SELFTEST").is_some() {
+                    eprintln!("self-test: done");
+                    self.window.close();
+                }
+            }
             Event::RestorePlan { changes, backup } => self.confirm_restore(changes, backup),
             Event::Depth { pos, mm } => self.actuation.depth(pos, mm),
             Event::BackupSaved(path) => {
@@ -330,6 +339,9 @@ impl Ui {
     /// FUN60_SELFTEST=snaptap pair Z + X, then remove the pair
     /// FUN60_SELFTEST=colors  save color slot 0 back unchanged
     /// FUN60_SELFTEST=backup  make a backup (no writes to the keyboard)
+    /// FUN60_SELFTEST=fnremap Fn key to Caps Lock and back, then the last-Fn-key check
+    /// FUN60_SELFTEST=restore change Esc's RT press distance, then restore the newest backup
+    /// FUN60_SELFTEST=otherprofile restore preview of a backup of another profile (no restore)
     /// FUN60_SELFTEST=rtkey   change Esc's per-key values one by one, then put them back
     ///                        (FUN60_TABLE_WRITES=1 makes it use whole-table writes)
     /// FUN60_SELFTEST=showcolors  lighting to color slot 1, then back as it was
@@ -365,6 +377,50 @@ impl Ui {
                 }
             }
             "backup" => self.ctx.send_always(Cmd::Backup),
+            "otherprofile" => {
+                // Preview (no restore) of this state as if it were a backup of the next
+                // profile: it is compared with that profile, and the keyboard ends on this one.
+                let mut b = s.clone();
+                b.profile = (s.profile + 1) % 4;
+                eprintln!("self-test: restore preview of a profile {} backup while on profile {}", b.profile + 1, s.profile + 1);
+                self.ctx.send_always(Cmd::PlanRestore(Box::new(b)));
+            }
+            "restore" => {
+                // Change Esc's Rapid Trigger press distance, then restore the newest backup.
+                let newest = std::fs::read_dir(crate::device::backup_dir())
+                    .ok()
+                    .and_then(|d| d.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).max());
+                let backup = newest.and_then(|p| std::fs::read_to_string(&p).ok()).and_then(|j| serde_json::from_str::<Snapshot>(&j).ok());
+                if let (Some(b), Some(k)) = (backup, s.triggers.as_ref().and_then(|t| t.key(1))) {
+                    eprintln!("self-test: Esc RT press {} -> {}, then restore the newest backup", k.rt_press, k.rt_press + 3);
+                    self.ctx.send_always(Cmd::EditKeys(vec![1], crate::device::KeyEdit::RtPress(k.rt_press + 3)));
+                    self.ctx.send_always(Cmd::PlanRestore(Box::new(b.clone())));
+                    self.ctx.send_always(Cmd::Restore(Box::new(b.clone())));
+                    self.ctx.send_always(Cmd::PlanRestore(Box::new(b)));
+                }
+            }
+            "fnremap" => {
+                // Fn key to Caps Lock and back; then leave it the only Fn key and check
+                // that changing it is refused; then put every key back as it was.
+                use crate::device::{KeyLayer::Base, fn_keys};
+                let pos = |n: &str| s.key_names.iter().position(|k| k == n).map(|p| p as u8);
+                let fns = fn_keys(s);
+                let (Some(fnk), Some(caps), Some(rctl)) = (pos("Fn"), pos("CapsLock"), pos("RCtrl")) else { return };
+                if fns != vec![caps, fnk, rctl] {
+                    eprintln!("self-test: Fn keys are {fns:?}, not Caps/Fn/RCtrl; not running");
+                    return;
+                }
+                let key = |p: u8, a: &str| Cmd::SetKey { pos: p, layer: Base, action: a.to_string() };
+                eprintln!("self-test: Fn key -> CapsLock -> Fn");
+                self.ctx.send_always(key(fnk, "CapsLock"));
+                self.ctx.send_always(key(fnk, "Fn"));
+                eprintln!("self-test: Caps and RCtrl to their keycaps, then try the last Fn key (must be refused)");
+                self.ctx.send_always(key(caps, "CapsLock"));
+                self.ctx.send_always(key(rctl, "RCtrl"));
+                self.ctx.send_always(key(fnk, "CapsLock"));
+                self.ctx.send_always(key(caps, "Fn"));
+                self.ctx.send_always(key(rctl, "Fn"));
+            }
             "rtkey" => {
                 // Esc: change each per-key value once, then put all of them back.
                 use crate::device::KeyEdit;
@@ -433,7 +489,11 @@ impl Ui {
                     self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
                 }
             }
-            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, showcolors, macros, rtkey, backup, plan)"),
+            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, showcolors, macros, rtkey, fnremap, restore, otherprofile, backup, plan)"),
+        }
+        // colors and macros write once their data has arrived; they ping from there.
+        if !matches!(mode.as_str(), "colors" | "macros") {
+            self.ctx.send_always(Cmd::Ping);
         }
     }
 }
@@ -448,6 +508,7 @@ impl Ui {
         if let Some(m) = list.iter().find(|m| !m.steps.is_empty()) {
             eprintln!("self-test: saving macro {} back unchanged: {:?}", m.slot, m);
             self.ctx.send_always(Cmd::SaveMacro(m.clone()));
+            self.ctx.send_always(Cmd::Ping);
         }
     }
 
@@ -456,6 +517,7 @@ impl Ui {
         if std::env::var("FUN60_SELFTEST").as_deref() == Ok("colors") && slot == 0 && !DONE.with(|d| d.replace(true)) {
             eprintln!("self-test: saving slot 0 back unchanged ({} bytes)", data.len());
             self.ctx.send_always(Cmd::SaveColors { slot, data: data.to_vec() });
+            self.ctx.send_always(Cmd::Ping);
         }
     }
 }

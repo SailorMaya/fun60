@@ -15,13 +15,14 @@ pinned to a tested commit in `Cargo.toml`. No background server is needed.
 | Key colors | paint keys and save them in one of the 5 color slots, show a slot |
 | Actuation | actuation, release and Rapid Trigger (on/off and both distances) for all keys or per key, live key travel |
 | Snap-Tap | pair keys so only the last pressed of the two counts |
-| Keymap | base and Fn layer, any key, media or firmware action; back to the keycap |
+| Keymap | base and Fn layer, any key, media or firmware action; any key can be Fn (and the Fn key something else); back to the keycap |
 | Macros | record keys or type text, 50 slots, put a macro on a key |
-| Settings | debounce, Windows/macOS mode, WASD swap, anti-mistouch, RT stability, sleep timers, factory reset |
+| Settings | debounce, Windows/macOS mode, WASD swap, anti-mistouch, RT stability, sleep timers, factory reset, updates |
 
 Every write is read back from the keyboard; the app says when a value didn't stick.
 After a key change the whole key table is compared, so a change to any other key shows up.
-The Fn key can't be changed on the base layer, so the Fn layer can't be lost.
+At least one key always stays Fn: a change that would leave none is refused, so the Fn layer
+(profiles, Bluetooth, lighting keys) can't be lost. Restore keeps that rule too.
 
 Backups (automatic once a day, or "Back up now") go to `~/.local/share/fun60/backups/`
 and include the key tables, the 5 color slots and the 50 macros. Restore compares a
@@ -30,6 +31,17 @@ reset makes a backup first.
 
 Not in the app (yet): calibration, Dynamic Keystroke.
 Firmware updates are left out on purpose.
+
+## Updates
+
+At start (switch it off on the Settings page) the app asks GitHub for the latest release
+of this repository and shows a banner when it is newer than the running version. As the
+repository is private the request goes through the GitHub CLI (`gh`, logged in), with a
+plain request as fallback. "Update now" runs `git pull --ff-only` and `./install.sh` in
+the folder the app was built from; restart the app afterwards.
+
+Releasing: bump `version` in `Cargo.toml`, commit, then
+`gh release create vX.Y.Z --notes "..."`.
 
 ## Build
 

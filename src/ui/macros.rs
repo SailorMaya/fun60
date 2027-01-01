@@ -21,6 +21,8 @@ pub struct Macros {
     ctx: Rc<Ctx>,
     all: Rc<RefCell<Vec<Macro>>>,
     loaded: Rc<Cell<bool>>,
+    /// The last read failed.
+    failed: Rc<Cell<bool>>,
     list: adw::PreferencesGroup,
     list_rows: Rc<RefCell<Vec<gtk::Widget>>>,
     new_btn: gtk::Button,
@@ -168,6 +170,7 @@ impl Macros {
             ctx,
             all: Rc::default(),
             loaded: Rc::default(),
+            failed: Rc::default(),
             list,
             list_rows: Rc::default(),
             new_btn,
@@ -425,7 +428,21 @@ impl Macros {
         let all = self.all.borrow().clone();
         let used: Vec<&Macro> = all.iter().filter(|x| !x.steps.is_empty()).collect();
         self.new_btn.set_sensitive(self.loaded.get() && !all.is_empty());
-        if all.is_empty() {
+        if all.is_empty() && self.failed.get() {
+            let r = adw::ActionRow::builder().title("Couldn't read the macros from the keyboard").build();
+            let retry = gtk::Button::builder().label("Try again").valign(gtk::Align::Center).build();
+            retry.add_css_class("pill");
+            let m = self.clone();
+            retry.connect_clicked(move |_| {
+                m.failed.set(false);
+                m.loaded.set(true);
+                m.refresh_list();
+                m.ctx.send_always(Cmd::LoadMacros);
+            });
+            r.add_suffix(&retry);
+            self.list.add(&r);
+            rows.push(r.upcast());
+        } else if all.is_empty() {
             let r = adw::ActionRow::builder().title("Reading the macros from the keyboard…").build();
             self.list.add(&r);
             rows.push(r.upcast());
@@ -458,6 +475,17 @@ impl Macros {
 
     /// Macros arrived from the keyboard: all slots, or one that was just saved.
     pub fn macros(&self, got: Vec<Macro>) {
+        if got.is_empty() {
+            // Reading failed: offer to try again instead of waiting forever.
+            self.loaded.set(false);
+            self.all.borrow_mut().clear();
+            self.failed.set(true);
+            self.refresh_list();
+            return;
+        }
+        self.failed.set(false);
+        let open = self.edit.borrow().as_ref().map(|x| x.slot);
+        let before = open.and_then(|s| self.stored(s));
         {
             let mut all = self.all.borrow_mut();
             if got.len() == MACRO_SLOTS as usize {
@@ -471,10 +499,10 @@ impl Macros {
                 }
             }
         }
-        // The open macro was saved or deleted: show what the keyboard has now.
-        let open = self.edit.borrow().as_ref().map(|x| x.slot);
+        // The open macro was saved, deleted or restored: show what the keyboard has now.
         if let Some(slot) = open {
-            if got.len() < MACRO_SLOTS as usize && got.iter().any(|x| x.slot == slot) {
+            let changed = self.stored(slot) != before;
+            if got.iter().any(|x| x.slot == slot) && (got.len() < MACRO_SLOTS as usize || changed) {
                 let now = self.stored(slot).unwrap_or_default();
                 if now.steps.is_empty() {
                     *self.edit.borrow_mut() = None;
@@ -512,7 +540,11 @@ impl Macros {
 
     /// The keyboard was unplugged: read the macros again next time.
     pub fn reset(&self) {
+        // A recording keeps a key handler on the whole window: take it off first.
+        self.record.set_active(false);
+        self.stop_recording();
         self.loaded.set(false);
+        self.failed.set(false);
         self.all.borrow_mut().clear();
         *self.edit.borrow_mut() = None;
         self.editor.set_visible(false);

@@ -48,7 +48,12 @@ impl Change {
                     name(k.pos),
                     mm(k.press),
                     mm(k.lift),
-                    if k.rapid() { format!("{} down / {} up", mm(k.rt_press), mm(k.rt_lift)) } else { "off".into() }
+                    format!(
+                        "{} ({} down / {} up)",
+                        if k.rapid() { "on" } else { "off" },
+                        mm(k.rt_press),
+                        mm(k.rt_lift)
+                    )
                 ),
                 _ => {
                     let names: Vec<String> = keys.iter().take(8).map(|k| name(k.pos)).collect();

@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::Ctx;
-use crate::update::{self, Release, Settings, VERSION};
+use crate::update::{self, Release, Settings};
 
 #[derive(Clone)]
 pub struct Updates {
@@ -27,7 +27,7 @@ impl Updates {
         let banner = adw::Banner::new("");
         banner.set_button_label(Some("Update…"));
         let group = adw::PreferencesGroup::builder().title("Updates").build();
-        let status = adw::ActionRow::builder().title(format!("Version {VERSION}")).subtitle("Not checked yet").build();
+        let status = adw::ActionRow::builder().title(format!("Version {}", update::current_version())).subtitle("Not checked yet").build();
         let check_btn = gtk::Button::builder().label("Check now").valign(gtk::Align::Center).build();
         check_btn.add_css_class("pill");
         status.add_suffix(&check_btn);
@@ -87,10 +87,16 @@ impl Updates {
             m.busy.set(false);
             m.check_btn.set_sensitive(true);
             match result {
-                Ok(Ok(r)) if update::is_newer(&r.version, VERSION) => {
+                Ok(Ok(r)) if update::is_newer(&r.version, &update::current_version()) => {
                     m.status.set_subtitle(&format!("Version {} is available", r.version));
-                    m.banner.set_title(&format!("FUN60 {} is available (you have {VERSION})", r.version));
+                    m.banner.set_title(&format!("FUN60 {} is available (you have {})", r.version, update::current_version()));
                     m.banner.set_revealed(true);
+                    #[cfg(debug_assertions)]
+                    if std::env::var_os("FUN60_AUTO_UPDATE").is_some() {
+                        // Test hook: run "Update now" without the dialog.
+                        eprintln!("update-test: updating to {}", r.version);
+                        m.run_update(r.version.clone());
+                    }
                     *m.found.borrow_mut() = Some(r);
                 }
                 Ok(Ok(r)) => {
@@ -155,12 +161,17 @@ impl Updates {
         let m = self.clone();
         glib::spawn_future_local(async move {
             match gio::spawn_blocking(update::self_update).await {
-                Ok(Ok(_)) => {
+                Ok(Ok(msg)) => {
+                    #[cfg(debug_assertions)]
+                    eprintln!("update-test: done: {msg}");
+                    let _ = msg;
                     m.banner.set_title(&format!("FUN60 {version} is installed. Restart the app to use it."));
                     m.status.set_subtitle(&format!("{version} installed, restart to use it"));
                 }
                 Ok(Err(e)) => {
                     eprintln!("fun60: update failed: {e:#}");
+                    #[cfg(debug_assertions)]
+                    eprintln!("update-test: failed");
                     m.banner.set_title("The update failed");
                     m.banner.set_button_label(Some("Update…"));
                     m.ctx.toast(&format!("Update failed: {e:#}"));
