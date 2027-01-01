@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -40,6 +41,10 @@ pub struct Lighting {
     ctx: Rc<Ctx>,
     view: KeyboardView,
     mode: adw::ComboRow,
+    modes: gtk::StringList,
+    /// A mode the keyboard is in that MODES doesn't list (music or screen sync, set by
+    /// the vendor app). It gets its own entry after MODES, so it is kept, not replaced.
+    other: Rc<Cell<Option<u8>>>,
     brightness: gtk::Scale,
     speed: gtk::Scale,
     color: gtk::ColorDialogButton,
@@ -59,7 +64,8 @@ impl Lighting {
 
         let g = adw::PreferencesGroup::builder().title("Effect").build();
         let names: Vec<&str> = MODES.iter().map(|m| m.1).collect();
-        let mode = adw::ComboRow::builder().title("Effect").model(&gtk::StringList::new(&names)).build();
+        let modes = gtk::StringList::new(&names);
+        let mode = adw::ComboRow::builder().title("Effect").model(&modes).build();
         let (brow, brightness) = scale_row("Brightness", None, (0.0, 4.0, 1.0), 0);
         let (srow, speed) = scale_row("Speed", None, (0.0, 4.0, 1.0), 0);
         for s in [&brightness, &speed] {
@@ -83,7 +89,7 @@ impl Lighting {
         cg.add(&rainbow);
         page.add(&cg);
 
-        let me = Self { page, ctx: ctx.clone(), view, mode, brightness, speed, color, rainbow };
+        let me = Self { page, ctx: ctx.clone(), view, mode, modes, other: Rc::default(), brightness, speed, color, rainbow };
 
         let deb = Rc::new(Debounce::default());
         let send = {
@@ -115,12 +121,22 @@ impl Lighting {
     fn current(&self) -> Led {
         let c = self.color.rgba();
         Led {
-            mode: MODES.get(self.mode.selected() as usize).map_or(0, |m| m.0),
+            mode: self.selected_mode(),
             brightness: self.brightness.value().round() as u8,
             speed: self.speed.value().round() as u8,
             rgb: [c.red(), c.green(), c.blue()].map(|v| (v * 255.0).round() as u8),
             dazzle: self.rainbow.is_active(),
             slot: self.ctx.snap.borrow().as_ref().and_then(|s| s.led).map_or(0, |l| l.slot),
+        }
+    }
+
+    /// The mode picked in the Effect row; with nothing picked, what the keyboard has.
+    fn selected_mode(&self) -> u8 {
+        let i = self.mode.selected() as usize;
+        match (MODES.get(i), self.other.get()) {
+            (Some(m), _) => m.0,
+            (None, Some(o)) if i == MODES.len() => o,
+            _ => self.ctx.snap.borrow().as_ref().and_then(|s| s.led).map_or(0, |l| l.mode),
         }
     }
 
@@ -156,8 +172,23 @@ impl Lighting {
         self.view.set_key_names(&s.key_names);
         self.page.set_sensitive(s.led.is_some());
         let Some(led) = s.led else { return };
-        if let Some(i) = MODES.iter().position(|m| m.0 == led.mode) {
-            self.mode.set_selected(i as u32);
+        let extra = MODES.len() as u32;
+        match MODES.iter().position(|m| m.0 == led.mode) {
+            Some(i) => {
+                self.mode.set_selected(i as u32);
+                if self.other.take().is_some() {
+                    self.modes.remove(extra);
+                }
+            }
+            None => {
+                let label = format!("Other effect ({})", led.mode);
+                if self.other.replace(Some(led.mode)).is_some() {
+                    self.modes.splice(extra, 1, &[label.as_str()]);
+                } else {
+                    self.modes.append(&label);
+                }
+                self.mode.set_selected(extra);
+            }
         }
         self.brightness.set_value(led.brightness as f64);
         self.speed.set_value(led.speed as f64);

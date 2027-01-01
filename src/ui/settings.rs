@@ -143,7 +143,7 @@ impl Settings {
             reset_btn.connect_clicked(move |b| {
                 let dialog = adw::AlertDialog::builder()
                     .heading("Factory reset the keyboard?")
-                    .body("All 4 profiles, the lighting, actuation points and key assignments go back to factory settings. A backup of the current settings is saved first, so you can bring them back with Restore on the Overview page.")
+                    .body("All 4 profiles, the lighting, actuation points and key assignments go back to factory settings. Every profile is backed up first, one file per profile, so you can bring each one back with Restore on the Overview page.")
                     .build();
                 dialog.add_responses(&[("cancel", "Cancel"), ("reset", "Factory reset")]);
                 dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);

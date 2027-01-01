@@ -309,13 +309,14 @@ impl Ui {
             Event::Error(msg) => {
                 self.title.set_subtitle("");
                 self.ctx.toast(&msg);
-                self.colors.refresh_state();
+                self.colors.error();
             }
             Event::Macros(list) => {
                 #[cfg(debug_assertions)]
                 self.self_test_macros(&list);
-                self.keymap.set_macros(&list);
+                // A save sends only the slot it wrote: offer the merged list, not just that one.
                 self.macros.macros(list);
+                self.keymap.set_macros(&self.macros.all());
             }
             Event::Colors { slot, data } => {
                 #[cfg(debug_assertions)]
@@ -354,6 +355,8 @@ impl Ui {
     /// FNKY60_SELFTEST=snaptap pair Z + X, then remove the pair
     /// FNKY60_SELFTEST=colors  save color slot 0 back unchanged
     /// FNKY60_SELFTEST=backup  make a backup (no writes to the keyboard)
+    /// FNKY60_SELFTEST=backupall  the factory reset's backup of every profile, no reset
+    ///                        (switches through the profiles and back)
     /// FNKY60_SELFTEST=fnremap Fn key to Caps Lock and back, then the last-Fn-key check
     /// FNKY60_SELFTEST=restore change Esc's RT press distance, then restore the newest backup
     /// FNKY60_SELFTEST=otherprofile restore preview of a backup of another profile (no restore)
@@ -392,6 +395,7 @@ impl Ui {
                 }
             }
             "backup" => self.ctx.send_always(Cmd::Backup),
+            "backupall" => self.ctx.send_always(Cmd::BackupAllProfiles),
             "macro2" => {
                 // Macro 2 (slot 2) must be empty: save "hi", check it reads back, delete it.
                 use crate::device::{Macro, MacroStep};
@@ -514,7 +518,7 @@ impl Ui {
                     self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
                 }
             }
-            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, showcolors, macros, rtkey, fnremap, restore, otherprofile, macro2, backup, plan)"),
+            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, showcolors, macros, rtkey, fnremap, restore, otherprofile, macro2, backup, backupall, plan)"),
         }
         // colors and macros write once their data has arrived; they ping from there.
         if !matches!(mode.as_str(), "colors" | "macros") {

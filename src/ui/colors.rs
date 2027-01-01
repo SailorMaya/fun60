@@ -39,6 +39,11 @@ pub struct Colors {
     status: gtk::Label,
     /// Set while the slot buttons are changed from code.
     quiet: Rc<Cell<bool>>,
+    /// A slot has been picked since the keyboard connected (on the first snapshot).
+    /// Kept apart from `data`, which is also empty while a picked slot loads.
+    started: Rc<Cell<bool>>,
+    /// A LoadColors was sent and hasn't been answered (by colors or an error).
+    loading: Rc<Cell<bool>>,
 }
 
 impl Colors {
@@ -123,6 +128,8 @@ impl Colors {
             undo,
             status,
             quiet: Rc::new(Cell::new(false)),
+            started: Rc::default(),
+            loading: Rc::default(),
         };
 
         for (name, rgb) in SWATCHES {
@@ -237,7 +244,18 @@ impl Colors {
         *self.data.borrow_mut() = None;
         *self.stored.borrow_mut() = None;
         self.refresh_view();
+        self.load(slot);
+    }
+
+    fn load(&self, slot: u8) {
+        self.loading.set(true);
         self.ctx.send_always(Cmd::LoadColors(slot));
+    }
+
+    /// A command failed; if it was the load, the next snapshot asks again.
+    pub fn error(&self) {
+        self.loading.set(false);
+        self.refresh_state();
     }
 
     fn paint_selected(&self) {
@@ -258,6 +276,7 @@ impl Colors {
 
     /// The keyboard's colors for a slot arrived.
     pub fn colors(&self, slot: u8, mut data: Vec<u8>) {
+        self.loading.set(false);
         if slot != self.slot.get() {
             return;
         }
@@ -314,19 +333,23 @@ impl Colors {
     pub fn reset(&self) {
         *self.data.borrow_mut() = None;
         *self.stored.borrow_mut() = None;
+        self.started.set(false);
+        self.loading.set(false);
         self.view.clear_selection();
         self.refresh_view();
     }
 
     pub fn update(&self, s: &Snapshot) {
         self.view.set_key_names(&s.key_names);
-        let first = self.stored.borrow().is_none() && self.data.borrow().is_none();
-        if first {
+        if !self.started.replace(true) {
             // Start on the slot the keyboard shows, if it shows one.
             let slot = s.led.filter(|l| l.mode == MODE_OWN_COLORS).map_or(0, |l| l.slot.min(COLOR_SLOTS - 1));
             self.slot.set(slot);
             self.set_slot_buttons(slot);
-            self.ctx.send_always(Cmd::LoadColors(slot));
+            self.load(slot);
+        } else if !self.loading.get() && self.stored.borrow().is_none() && self.data.borrow().is_none() {
+            // The picked slot's read failed: ask again for that slot, never a different one.
+            self.load(self.slot.get());
         }
         self.refresh_view();
         // The Show button depends on the new snapshot, which is stored after this.

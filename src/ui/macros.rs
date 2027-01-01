@@ -616,6 +616,11 @@ impl Macros {
         }
     }
 
+    /// Every macro slot as last read from the keyboard (empty if not read yet).
+    pub fn all(&self) -> Vec<Macro> {
+        self.all.borrow().clone()
+    }
+
     /// Read the macros if that hasn't happened yet (the Keymap page offers them too).
     pub fn ensure_loaded(&self) {
         if !self.loaded.get() && self.ctx.snap.borrow().is_some() {

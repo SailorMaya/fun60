@@ -33,8 +33,14 @@ pub enum CalState {
 /// (dropping this) lets go.
 pub struct KeyDevices {
     files: Vec<File>,
+    /// Event nodes of the keyboard that exist, opened or not.
+    found: usize,
     grabbed: bool,
 }
+
+/// Why the keyboard's presses can't be kept from typing, and what to do about it.
+pub const CANT_HOLD: &str = "This app can't hold the keyboard's input devices, so its key presses would still type \
+    and set off shortcuts. Let it read them with\n  sudo usermod -aG input \"$USER\"\nand log in again.";
 
 // EVIOCGRAB = _IOW('E', 0x90, int)
 const EVIOCGRAB: libc::c_ulong = 0x4004_4590;
@@ -64,11 +70,20 @@ impl KeyDevices {
             }
         }
         let n = files.len();
-        (Self { files, grabbed: false }, n, found)
+        (Self { files, found, grabbed: false }, n, found)
     }
 
-    /// Take or give back exclusive use; true if every device followed.
+    /// Every one of the keyboard's event nodes is open (and at least one exists).
+    pub fn complete(&self) -> bool {
+        self.found > 0 && self.files.len() == self.found
+    }
+
+    /// Take or give back exclusive use; true if every device followed. Taking it
+    /// fails when some of the keyboard's devices couldn't be opened, or none exist.
     pub fn grab(&mut self, on: bool) -> bool {
+        if on && !self.complete() {
+            return false;
+        }
         if self.grabbed == on {
             return true;
         }

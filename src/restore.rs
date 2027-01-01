@@ -22,6 +22,9 @@ pub enum Change {
     ColorSlot { slot: u8, data: Vec<u8> },
     Macro(crate::device::Macro),
     NotRestorable(String),
+    /// The backup has this part, but it couldn't be read from the keyboard, so it
+    /// can't be compared or restored.
+    Unreadable(&'static str),
 }
 
 impl Change {
@@ -74,6 +77,7 @@ impl Change {
             Change::Macro(m) if m.steps.is_empty() => format!("Delete {}", crate::device::macro_label(m.slot)),
             Change::Macro(m) => format!("{}: {}", crate::device::macro_label(m.slot), crate::macros::describe(&m.steps)),
             Change::NotRestorable(what) => format!("Can't restore: {what}"),
+            Change::Unreadable(what) => format!("Not restored: {what} couldn't be read from the keyboard"),
         }
     }
 }
@@ -115,6 +119,19 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
             out.push(Change::Sleep(sl));
         }
     }
+
+    // A part the backup has but the keyboard didn't give is never skipped quietly.
+    let unread = |has_backup: bool, has_cur: bool, what| (has_backup && !has_cur).then_some(Change::Unreadable(what));
+    out.extend(unread(backup.triggers.is_some(), cur.triggers.is_some(), "the actuation settings"));
+    out.extend(unread(backup.keymap.is_some(), cur.keymap.is_some(), "the key assignments"));
+    out.extend(unread(
+        backup.keymap.as_ref().is_some_and(|k| k.fn_layer.is_some()),
+        cur.keymap.as_ref().is_none_or(|k| k.fn_layer.is_some()),
+        "the Fn layer",
+    ));
+    out.extend(unread(backup.colors.is_some(), cur.colors.is_some(), "the key colors"));
+    out.extend(unread(backup.macros.is_some(), cur.macros.is_some(), "the macros"));
+    out.extend(unread(backup.snaptap.is_some(), cur.snaptap.is_some(), "the Snap-Tap pairs"));
 
     if let (Some(b), Some(c)) = (&backup.triggers, &cur.triggers) {
         let at = |v: &Vec<u16>, i: usize| v.get(i).copied().unwrap_or(0);
@@ -306,6 +323,35 @@ mod tests {
         let b = with_base(&s, &[[0; 4], ESC, TAB]);
         let p = plan(&cur, &b);
         assert!(matches!(p.as_slice(), [Change::NotRestorable(_)]), "{p:?}");
+    }
+
+    #[test]
+    fn unreadable_parts_are_listed() {
+        use crate::device::{Keymap, Macro, Triggers};
+        let s = snap();
+        let mut b = s.clone();
+        b.triggers = Some(Triggers::default());
+        b.keymap = Some(Keymap { base: vec![], fn_layer: Some(vec![]) });
+        b.colors = Some(vec![vec![0; 6]]);
+        b.macros = Some(vec![Macro::default()]);
+        b.snaptap = Some(vec![0xFF; 3]);
+        // Nothing could be read: every part is named, none is quietly skipped.
+        assert_eq!(
+            plan(&s, &b),
+            ["the actuation settings", "the key assignments", "the key colors", "the macros", "the Snap-Tap pairs"]
+                .map(Change::Unreadable)
+                .to_vec()
+        );
+        // Only the Fn layer is missing.
+        let fn_key = |raw| crate::device::KeySlot { raw, action: String::new() };
+        let base = vec![fn_key([0; 4]), fn_key([10, 1, 0, 0]), fn_key([0, 0, 43, 0])];
+        let mut c = s.clone();
+        c.keymap = Some(Keymap { base: base.clone(), fn_layer: None });
+        let mut b = s.clone();
+        b.keymap = Some(Keymap { base, fn_layer: Some(vec![]) });
+        assert_eq!(plan(&c, &b), vec![Change::Unreadable("the Fn layer")]);
+        // A backup without a part doesn't need it read.
+        assert!(plan(&s, &s.clone()).is_empty());
     }
 
     #[test]

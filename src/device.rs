@@ -68,6 +68,9 @@ pub enum Cmd {
     PlanRestore(Box<Snapshot>),
     Restore(Box<Snapshot>),
     FactoryReset,
+    /// Only the backup a factory reset makes first (self-test).
+    #[cfg(debug_assertions)]
+    BackupAllProfiles,
     /// Assign an action (in the driver's text form, e.g. "Escape", "Mute") to a key.
     SetKey { pos: u8, layer: KeyLayer, action: String },
     /// Put a key back to what its keycap says.
@@ -477,6 +480,9 @@ struct Worker {
     keys: Option<crate::calibrate::KeyDevices>,
     /// FNKY60_DEPTH_LOG: start time of the travel log.
     depth_log: Option<Instant>,
+    /// Raw travel units per mm, read once when the keyboard connects. A later read
+    /// that fails must not switch the scale (the driver's default is 10x off).
+    precision: f64,
 }
 
 /// A calibration in progress.
@@ -497,7 +503,7 @@ struct Calibrating {
 
 impl Worker {
     fn new(events: async_channel::Sender<Event>) -> Self {
-        Self { events, kb: None, snap: None, rates: Vec::new(), depth: false, backed_up: false, cal: None, keys: None, depth_log: None }
+        Self { events, kb: None, snap: None, rates: Vec::new(), depth: false, backed_up: false, cal: None, keys: None, depth_log: None, precision: 0.0 }
     }
 
     fn cal_send(&mut self, st: crate::calibrate::CalState) {
@@ -524,8 +530,11 @@ impl Worker {
         }
         let info = kb.transport().device_info().clone();
         let (mut grab, held, found) = KeyDevices::open(info.vid, info.pid);
-        if held < found || !grab.grab(true) {
-            eprintln!("fnky60: calibration: couldn't grab all of the keyboard's {found} input devices");
+        // The dialog promises the presses don't type: without every device held
+        // they would reach the desktop (Super, Print, window shortcuts), so don't start.
+        if !grab.grab(true) {
+            eprintln!("fnky60: calibration: could open {held} of the keyboard's {found} input devices, or not grab them");
+            return Err(anyhow!(CANT_HOLD));
         }
         kb.calibrate_min(true).context("starting calibration")?;
         let now = Instant::now();
@@ -669,11 +678,16 @@ impl Worker {
                             self.send(Event::Searching(reason.clone()));
                             last_reason = reason;
                         }
-                        // Drain commands: nothing to do without a keyboard.
-                        match rx.recv_timeout(RETRY_EVERY) {
-                            Err(RecvTimeoutError::Disconnected) => return,
-                            _ => continue,
+                        // Answer commands until the next try: nothing can be done without a keyboard.
+                        let next_try = Instant::now() + RETRY_EVERY;
+                        loop {
+                            match rx.recv_timeout(next_try.saturating_duration_since(Instant::now())) {
+                                Ok(cmd) => self.without_keyboard(cmd),
+                                Err(RecvTimeoutError::Timeout) => break,
+                                Err(RecvTimeoutError::Disconnected) => return,
+                            }
                         }
+                        continue;
                     }
                 }
             }
@@ -698,6 +712,14 @@ impl Worker {
                     if let Err(e) = self.handle(cmd) {
                         self.send(Event::Error(format!("{e:#}")));
                         self.check_alive();
+                        // The pages still show the value the keyboard didn't take: show
+                        // what it has instead.
+                        if self.kb.is_some()
+                            && self.cal.is_none()
+                            && let Err(e) = self.refresh()
+                        {
+                            eprintln!("fnky60: reading back after an error: {e:#}");
+                        }
                     }
                     last_ping = Instant::now();
                 }
@@ -719,6 +741,21 @@ impl Worker {
                     }
                 }
             }
+        }
+    }
+
+    /// A command that came while no keyboard is connected. Anything the UI waits on
+    /// gets an answer, so no dialog stays stuck.
+    fn without_keyboard(&self, cmd: Cmd) {
+        use crate::calibrate::CalState;
+        match cmd {
+            Cmd::CalibrateStart => self.send(Event::Calibration(CalState::Failed(
+                "The keyboard isn't connected. Plug it in and try again.".into(),
+            ))),
+            Cmd::Ping => self.send(Event::Idle),
+            // Nothing to stop or show; the pages read again when the keyboard is back.
+            Cmd::CalibrateFinish | Cmd::GrabKeys(_) | Cmd::Depth(_) | Cmd::LoadColors(_) | Cmd::LoadMacros => {}
+            _ => self.send(Event::Error("The keyboard isn't connected, so that wasn't done".into())),
         }
     }
 
@@ -801,6 +838,7 @@ impl Worker {
         }
         let profile = kb.get_profile().context("keyboard did not answer")?;
         kb.set_active_profile(profile);
+        self.precision = kb.get_precision().context("reading the key travel precision")?.factor();
         self.kb = Some(kb);
         Ok(())
     }
@@ -871,7 +909,7 @@ impl Worker {
             debounce: kb.get_debounce().ok(),
             options: kb.get_kb_options().ok().map(Options::from),
             sleep,
-            precision_factor: kb.get_precision().unwrap_or_default().factor(),
+            precision_factor: self.precision,
             triggers,
             key_names,
             battery: if kb.is_dongle() { kb.get_battery().ok().map(|b| b.level) } else { None },
@@ -1054,7 +1092,11 @@ impl Worker {
                     self.depth = true;
                     // Key releases tell when a key is back up: its last travel report can get lost.
                     let info = self.kb()?.transport().device_info().clone();
-                    self.keys = Some(crate::calibrate::KeyDevices::open(info.vid, info.pid).0);
+                    let keys = crate::calibrate::KeyDevices::open(info.vid, info.pid).0;
+                    if !keys.complete() {
+                        self.send(Event::Error(format!("Key travel works, but this keyboard still types while it's shown. {}", crate::calibrate::CANT_HOLD)));
+                    }
+                    self.keys = Some(keys);
                 } else if !on {
                     self.stop_depth();
                 }
@@ -1068,6 +1110,10 @@ impl Worker {
                 if let Some(k) = self.keys.as_mut() {
                     if !k.grab(on) {
                         eprintln!("fnky60: key travel: couldn't grab all of the keyboard's input devices");
+                        // Incomplete sets were reported when key travel started.
+                        if on && k.complete() {
+                            self.send(Event::Error("Couldn't hold the keyboard's input devices: its keys still type".into()));
+                        }
                     }
                 }
                 Ok(())
@@ -1130,6 +1176,9 @@ impl Worker {
                 }
                 let planned = (|| -> Result<Vec<String>> {
                     let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+                    if cur.profile != backup.profile {
+                        return Err(anyhow!("The keyboard didn't switch to profile {}, the backup's profile", backup.profile + 1));
+                    }
                     let cur = self.with_extras(cur, &backup);
                     Ok(crate::restore::plan(&cur, &backup).into_iter().map(|c| c.describe(&cur)).collect())
                 })();
@@ -1145,15 +1194,25 @@ impl Worker {
             }
             Cmd::Restore(backup) => self.restore(&backup),
             Cmd::FactoryReset => {
-                // The dialog promises a backup first: no backup, no reset.
-                let path = self.backup_file(false).map_err(|e| anyhow!("Backup failed, so the keyboard was not reset: {e:#}"))?;
-                self.send(Event::BackupSaved(path));
+                // The dialog promises a backup first: no backup, no reset. The reset wipes
+                // every profile, so every profile is backed up.
+                let paths = self.backup_all_profiles().map_err(|e| anyhow!("Backup failed, so the keyboard was not reset: {e:#}"))?;
+                if let Some(p) = paths.first() {
+                    self.send(Event::BackupSaved(p.clone()));
+                }
                 self.send(Event::Progress("Resetting the keyboard…".into()));
                 self.kb()?.reset()?;
                 std::thread::sleep(Duration::from_secs(3));
                 // The keyboard may re-enumerate; reconnect from scratch.
                 self.drop_keyboard("Reconnecting after the factory reset…".into());
-                self.send(Event::Saved("Factory reset done".into()));
+                self.send(Event::Saved(format!("Factory reset done. The backup has one file per profile ({}).", paths.len())));
+                Ok(())
+            }
+            #[cfg(debug_assertions)]
+            Cmd::BackupAllProfiles => {
+                let paths = self.backup_all_profiles()?;
+                eprintln!("self-test: backed up {} profiles: {paths:?}", paths.len());
+                self.send(Event::Saved(format!("{} profile backups saved", paths.len())));
                 Ok(())
             }
             Cmd::ResetKey { pos, layer } => {
@@ -1239,6 +1298,14 @@ impl Worker {
         }
         self.refresh()?;
         let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+        // Everything below goes to the active profile: never into the wrong one.
+        if cur.profile != backup.profile {
+            return Err(anyhow!(
+                "The keyboard didn't switch to profile {} (it is on profile {}), so nothing was restored",
+                backup.profile + 1,
+                cur.profile + 1
+            ));
+        }
         let cur = self.with_extras(cur, backup);
         let changes = crate::restore::plan(&cur, backup);
         let total = changes.len();
@@ -1287,6 +1354,8 @@ impl Worker {
                     Change::ColorSlot { slot, data } => kb.upload_userpic(*slot, data)?,
                     Change::Macro(m) => write_macro(kb, m)?,
                     Change::NotRestorable(_) => return Err(anyhow!("can't be restored by this app")),
+                    // Counted after the restore, when it is read again.
+                    Change::Unreadable(_) => {}
                 }
                 Ok(())
             })());
@@ -1306,10 +1375,15 @@ impl Worker {
         self.refresh()?;
         let now = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
         let now = self.with_extras(now, backup);
-        let left = crate::restore::plan(&now, backup)
+        let left: Vec<Change> = crate::restore::plan(&now, backup)
             .into_iter()
             .filter(|c| !matches!(c, Change::NotRestorable(_)))
-            .count();
+            .collect();
+        // Parts that still can't be read aren't known to be restored: name them.
+        for c in left.iter().filter(|c| matches!(c, Change::Unreadable(_))) {
+            failed.push(c.describe(&now));
+        }
+        let left = left.iter().filter(|c| !matches!(c, Change::Unreadable(_))).count();
         // The Key colors and Macros pages show what they read earlier: send the new state.
         if let Some(colors) = &now.colors {
             for (slot, data) in colors.iter().enumerate() {
@@ -1511,6 +1585,56 @@ impl Worker {
         }
     }
 
+    /// Before a factory reset: a backup file of each profile, all with the color slots
+    /// and macros. Fails unless every part of every profile could be read. The keyboard
+    /// goes back to the profile it was on.
+    fn backup_all_profiles(&mut self) -> Result<Vec<PathBuf>> {
+        let home = self.kb()?.get_profile()?.get();
+        self.send(Event::Progress("Backing up the color slots and macros…".into()));
+        let colors = self.read_colors().context("reading the color slots")?;
+        let macros = self.read_macros().context("reading the macros")?;
+        let mut snaps = Vec::new();
+        let read = (|| -> Result<()> {
+            for p in 0..Profile::COUNT {
+                self.send(Event::Progress(format!("Backing up profile {}/{}…", p + 1, Profile::COUNT)));
+                if self.kb()?.get_profile()?.get() != p {
+                    let profile = Profile::try_from(p).map_err(|_| anyhow!("bad profile {p}"))?;
+                    self.kb()?.set_profile(profile)?;
+                    std::thread::sleep(MAGNETISM_SETTLE);
+                }
+                let mut s = self.read_snapshot()?;
+                if s.profile != p {
+                    return Err(anyhow!("the keyboard didn't switch to profile {}", p + 1));
+                }
+                let missing = unread_parts(&s);
+                if !missing.is_empty() {
+                    return Err(anyhow!("couldn't read {} of profile {}", missing.join(", "), p + 1));
+                }
+                s.colors = Some(colors.clone());
+                s.macros = Some(macros.clone());
+                s.macro_format = MACRO_FORMAT;
+                snaps.push(s);
+            }
+            Ok(())
+        })();
+        // Back to the profile it was on, whether or not that worked.
+        let back = self.switch_profile(home);
+        self.send(Event::Progress(String::new()));
+        read?;
+        back?;
+        let dir = backup_dir();
+        std::fs::create_dir_all(&dir)?;
+        let stamp = gtk::glib::DateTime::now_local()?.format("%Y-%m-%d_%H%M%S")?;
+        snaps
+            .iter()
+            .map(|s| {
+                let path = dir.join(format!("{stamp}_profile{}.json", s.profile + 1));
+                std::fs::write(&path, serde_json::to_string_pretty(s)?)?;
+                Ok(path)
+            })
+            .collect()
+    }
+
     /// Write a backup file. Automatic backups happen once a day at most and may leave
     /// out the color slots and macros if they can't be read; manual ones (and the one
     /// before a factory reset) fail instead.
@@ -1542,6 +1666,27 @@ impl Worker {
         std::fs::write(&path, serde_json::to_string_pretty(&snap)?)?;
         Ok(path)
     }
+}
+
+/// Parts of a profile a snapshot couldn't read (their reads failed).
+fn unread_parts(s: &Snapshot) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if s.led.is_none() {
+        out.push("the lighting");
+    }
+    if s.debounce.is_none() || s.options.is_none() || s.sleep.is_none() {
+        out.push("the keyboard settings");
+    }
+    if s.triggers.is_none() {
+        out.push("the actuation settings");
+    }
+    if s.keymap.as_ref().is_none_or(|k| k.fn_layer.is_none()) {
+        out.push("the key assignments");
+    }
+    if s.snaptap.is_none() {
+        out.push("the Snap-Tap pairs");
+    }
+    out
 }
 
 /// True when `check` holds for every matrix position that has a key.
