@@ -12,8 +12,22 @@ use crate::device::{Cmd, KeyLayer, MACRO_SLOTS, Macro, Snapshot, macro_label};
 use crate::keyboard_view::KeyboardView;
 use crate::macros;
 
-/// How a key plays its macro: (driver suffix, label).
-const KINDS: [(&str, &str); 3] = [("", "Plays it on each press"), (",toggle", "Press to start, press again to stop"), (",hold", "Repeats while held")];
+/// How a key plays its macro: (driver suffix, label); the index is the firmware's kind byte.
+const KINDS: [(&str, &str); 3] = [
+    ("", "Plays it on each press"),
+    (",toggle", "Press to start, press again to stop"),
+    (",hold", "Repeats while held, stops when let go"),
+];
+
+/// A key that plays a macro.
+struct Use {
+    pos: u8,
+    layer: KeyLayer,
+    /// Index into KINDS.
+    kind: u8,
+    /// "Q" or "Fn+Q".
+    name: String,
+}
 
 #[derive(Clone)]
 pub struct Macros {
@@ -248,8 +262,14 @@ impl Macros {
         });
         let m = self.clone();
         self.save.connect_clicked(move |_| {
-            if let Some(x) = m.edit.borrow().clone() {
-                m.ctx.send_always(Cmd::SaveMacro(x));
+            let Some(x) = m.edit.borrow().clone() else { return };
+            if m.macro_changed(&x) && !x.steps.is_empty() {
+                m.ctx.send_always(Cmd::SaveMacro(x.clone()));
+            }
+            // A new play mode goes to every key that already plays this macro.
+            let suffix = m.kind_suffix();
+            for u in m.kind_changes(x.slot) {
+                m.ctx.send_always(Cmd::SetKey { pos: u.pos, layer: u.layer, action: format!("Macro({}{suffix})", x.slot) });
             }
         });
         let m = self.clone();
@@ -277,6 +297,8 @@ impl Macros {
             dialog.present(Some(&m.page));
         });
         let m = self.clone();
+        self.kind.connect_selected_notify(move |_| m.refresh_buttons());
+        let m = self.clone();
         self.view.connect_selection_changed(move || m.refresh_buttons());
         let m = self.clone();
         self.layers.connect_active_name_notify(move |_| m.refresh_buttons());
@@ -284,9 +306,23 @@ impl Macros {
         self.put.connect_clicked(move |_| {
             let Some(slot) = m.edit.borrow().as_ref().map(|x| x.slot) else { return };
             let Some(&pos) = m.view.selected_positions().first() else { return };
-            let suffix = KINDS.get(m.kind.selected() as usize).map_or("", |k| k.0);
-            m.ctx.send_always(Cmd::SetKey { pos, layer: m.layer(), action: format!("Macro({slot}{suffix})") });
+            m.ctx.send_always(Cmd::SetKey { pos, layer: m.layer(), action: format!("Macro({slot}{})", m.kind_suffix()) });
         });
+    }
+
+    fn kind_suffix(&self) -> &'static str {
+        KINDS.get(self.kind.selected() as usize).map_or("", |k| k.0)
+    }
+
+    /// Keys that play macro `slot` some other way than the one picked.
+    fn kind_changes(&self, slot: u8) -> Vec<Use> {
+        let want = self.kind.selected();
+        self.uses(slot).into_iter().filter(|u| u.kind as u32 != want).collect()
+    }
+
+    /// The open macro differs from what the keyboard has in its slot.
+    fn macro_changed(&self, x: &Macro) -> bool {
+        self.stored(x.slot).is_none_or(|s| s.steps != x.steps || (s.repeat != x.repeat && !x.steps.is_empty()))
     }
 
     fn layer(&self) -> KeyLayer {
@@ -381,6 +417,10 @@ impl Macros {
         *self.recorded.borrow_mut() = None;
         self.repeat.set_value(x.repeat.max(1) as f64);
         self.text.set_text("");
+        // Show how the keys with this macro play it now.
+        if let Some(u) = self.uses(x.slot).first() {
+            self.kind.set_selected(u.kind as u32);
+        }
         *self.edit.borrow_mut() = Some(x);
         self.editor.set_visible(true);
         self.assign.set_visible(true);
@@ -398,6 +438,12 @@ impl Macros {
         if !x.steps.is_empty() && !macros::balanced(&x.steps) {
             text.push_str("\n\nSome keys are never let go; the computer would see them held down.");
         }
+        if macros::uses_modifiers(&x.steps) && macros::input_method_running() {
+            text.push_str(
+                "\n\nShift, Ctrl, Alt and Super in a macro don't reach apps while an input method (fcitx5 or IBus) runs: \
+                 the keyboard sends them separately from the other keys, and Hyprland then drops them, so “!” types “1”.",
+            );
+        }
         self.steps_label.set_label(&text);
         self.refresh_buttons();
     }
@@ -407,8 +453,10 @@ impl Macros {
         let Some(x) = x else { return };
         let stored = self.stored(x.slot);
         let saved = stored.as_ref().is_some_and(|s| !s.steps.is_empty());
-        let changed = stored.as_ref().is_none_or(|s| s.steps != x.steps || (s.repeat != x.repeat && !x.steps.is_empty()));
-        self.save.set_sensitive(changed && !x.steps.is_empty() && self.recording.borrow().is_none());
+        let changed = self.macro_changed(&x);
+        let kind_changes = if saved { self.kind_changes(x.slot) } else { Vec::new() };
+        let recording = self.recording.borrow().is_some();
+        self.save.set_sensitive(!recording && ((changed && !x.steps.is_empty()) || !kind_changes.is_empty()));
         self.delete.set_sensitive(saved);
         let sel = self.view.selected_positions();
         let key_ok = sel.first().is_some_and(|&p| {
@@ -416,8 +464,11 @@ impl Macros {
             self.layer() == KeyLayer::Fn || snap.as_ref().is_some_and(|s| crate::device::keeps_fn(s, p, "Disabled"))
         });
         self.put.set_sensitive(saved && !changed && key_ok);
+        let names = |v: &[Use]| v.iter().map(|u| u.name.clone()).collect::<Vec<_>>().join(", ");
         self.assign_note.set_label(&if !saved || changed {
             "Save the macro first.".to_string()
+        } else if sel.is_empty() && !kind_changes.is_empty() {
+            format!("“Save to keyboard” changes how {} plays it.", names(&kind_changes))
         } else if sel.is_empty() {
             let used = self.keys_using(x.slot);
             if used.is_empty() { "Not on any key yet.".into() } else { format!("On {} now.", used.join(", ")) }
@@ -428,28 +479,36 @@ impl Macros {
         });
     }
 
-    /// Keys (as "Q" or "Fn+Q") that play macro `slot`.
-    fn keys_using(&self, slot: u8) -> Vec<String> {
+    /// Keys that play macro `slot`.
+    fn uses(&self, slot: u8) -> Vec<Use> {
         use iot_driver::key_action::KeyAction;
         let snap = self.ctx.snap.borrow();
         let Some(s) = snap.as_ref() else { return Vec::new() };
         let Some(km) = &s.keymap else { return Vec::new() };
         let mut out = Vec::new();
-        let check = |slots: &[crate::device::KeySlot], prefix: &str, out: &mut Vec<String>| {
+        let check = |slots: &[crate::device::KeySlot], layer: KeyLayer, out: &mut Vec<Use>| {
             for (i, k) in slots.iter().enumerate() {
-                if let KeyAction::Macro { index, .. } = KeyAction::from_config_bytes(k.raw) {
+                if let KeyAction::Macro { index, kind } = KeyAction::from_config_bytes(k.raw) {
                     if index == slot {
                         let name = s.key_names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or(format!("#{i}"));
-                        out.push(format!("{prefix}{name}"));
+                        let prefix = if layer == KeyLayer::Fn { "Fn+" } else { "" };
+                        // An unknown kind shows as "on each press", so saving sets a known one.
+                        let kind = if (kind as usize) < KINDS.len() { kind } else { 0 };
+                        out.push(Use { pos: i as u8, layer, kind, name: format!("{prefix}{name}") });
                     }
                 }
             }
         };
-        check(&km.base, "", &mut out);
+        check(&km.base, KeyLayer::Base, &mut out);
         if let Some(f) = &km.fn_layer {
-            check(f, "Fn+", &mut out);
+            check(f, KeyLayer::Fn, &mut out);
         }
         out
+    }
+
+    /// Keys (as "Q" or "Fn+Q") that play macro `slot`.
+    fn keys_using(&self, slot: u8) -> Vec<String> {
+        self.uses(slot).into_iter().map(|u| u.name).collect()
     }
 
     fn refresh_list(&self) {
@@ -484,7 +543,8 @@ impl Macros {
             rows.push(r.upcast());
         }
         for x in used {
-            let keys = self.keys_using(x.slot);
+            const HOW: [&str; 3] = ["", " (toggle)", " (while held)"];
+            let keys: Vec<String> = self.uses(x.slot).into_iter().map(|u| format!("{}{}", u.name, HOW[u.kind as usize])).collect();
             let mut sub = macros::describe(&x.steps);
             if x.repeat > 1 {
                 sub.push_str(&format!(", {} times", x.repeat));

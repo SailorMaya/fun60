@@ -165,6 +165,22 @@ pub fn from_recording(events: &[(u8, bool, u64)], keep_timing: bool, delay: u16)
     steps
 }
 
+/// Some key is pressed together with Shift, Ctrl, Alt or Super.
+pub fn uses_modifiers(steps: &[MacroStep]) -> bool {
+    let modifier = |c: u8| (0xE0..=0xE7).contains(&c);
+    steps.iter().any(|s| modifier(s.code)) && steps.iter().any(|s| !modifier(s.code))
+}
+
+/// An input method (fcitx5, IBus) is running. With one, Hyprland sends the input
+/// method only the modifiers of the input device a key came from, and the keyboard
+/// plays a macro's modifiers on its boot interface and its other keys on the NKRO one.
+pub fn input_method_running() -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+    dir.flatten().any(|e| {
+        std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| matches!(c.trim(), "fcitx5" | "ibus-daemon"))
+    })
+}
+
 /// Every key pressed is released again.
 pub fn balanced(steps: &[MacroStep]) -> bool {
     let mut down = std::collections::BTreeSet::new();
