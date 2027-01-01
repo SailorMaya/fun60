@@ -135,7 +135,8 @@ impl Lighting {
         let rgb = (led.rgb[0] as f64 / 255.0, led.rgb[1] as f64 / 255.0, led.rgb[2] as f64 / 255.0);
         let mut updates = Vec::new();
         self.view.for_each_key(|i, _, k| {
-            let c = if led.mode == 0 || led.brightness == 0 {
+            // Mode 13 shows a stored color slot; the Key colors page previews that.
+            let c = if led.mode == 0 || led.brightness == 0 || led.mode == 13 {
                 None
             } else if led.dazzle {
                 let hue = (k.x + k.def.width / 2.0) / crate::layout::ROW_UNITS;
