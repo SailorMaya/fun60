@@ -44,6 +44,10 @@ pub enum Cmd {
     EditKeys(Vec<u8>, KeyEdit),
     Depth(bool),
     Backup,
+    /// Start calibrating (step 1: all keys released).
+    CalibrateStart,
+    /// Stop calibrating; the keyboard keeps what it measured so far.
+    CalibrateFinish,
     /// Answered with `Event::Idle` once every command before it is done (self-tests).
     Ping,
     SetSleep(Sleep),
@@ -97,6 +101,7 @@ pub enum Event {
     Depth { pos: u8, mm: f32 },
     BackupSaved(PathBuf),
     Idle,
+    Calibration(crate::calibrate::CalState),
     /// Macro slots as read from the keyboard (all of them, or the one just saved).
     Macros(Vec<Macro>),
     /// A stored color slot's contents, RGB per matrix position.
@@ -401,11 +406,143 @@ struct Worker {
     rates: Vec<u16>,
     depth: bool,
     backed_up: bool,
+    cal: Option<Calibrating>,
+}
+
+/// A calibration in progress.
+struct Calibrating {
+    /// Step 1 ends at this time; None once step 2 (pressing) has started.
+    released_until: Option<Instant>,
+    real: Vec<u8>,
+    names: Vec<String>,
+    done: std::collections::BTreeSet<u8>,
+    last_new: Instant,
+    last_sent: Option<crate::calibrate::CalState>,
+    _grab: crate::calibrate::Grab,
 }
 
 impl Worker {
     fn new(events: async_channel::Sender<Event>) -> Self {
-        Self { events, kb: None, snap: None, rates: Vec::new(), depth: false, backed_up: false }
+        Self { events, kb: None, snap: None, rates: Vec::new(), depth: false, backed_up: false, cal: None }
+    }
+
+    fn cal_send(&mut self, st: crate::calibrate::CalState) {
+        if let Some(c) = self.cal.as_mut() {
+            if c.last_sent.as_ref() == Some(&st) {
+                return;
+            }
+            c.last_sent = Some(st.clone());
+        }
+        self.send(Event::Calibration(st));
+    }
+
+    fn calibrate_start(&mut self) -> Result<()> {
+        use crate::calibrate::*;
+        if self.cal.is_some() {
+            return Ok(());
+        }
+        self.stop_depth();
+        let names = self.snap.as_ref().map(|s| s.key_names.clone()).ok_or_else(|| anyhow!("not connected"))?;
+        let kb = self.kb()?;
+        let real = real_keys(&names, |i| kb.is_non_analog(i));
+        if real.is_empty() {
+            return Err(anyhow!("the key layout of this keyboard is unknown, so calibration can't follow the keys"));
+        }
+        let info = kb.transport().device_info().clone();
+        let (grab, held, found) = Grab::take(info.vid, info.pid);
+        if held < found {
+            eprintln!("fun60: calibration: grabbed {held} of {found} input devices");
+        }
+        kb.calibrate_min(true).context("starting calibration")?;
+        let now = Instant::now();
+        self.cal = Some(Calibrating {
+            released_until: Some(now + RELEASED_FOR),
+            real,
+            names,
+            done: Default::default(),
+            last_new: now,
+            last_sent: None,
+            _grab: grab,
+        });
+        self.cal_send(CalState::Released { secs_left: RELEASED_FOR.as_secs() as u8 });
+        Ok(())
+    }
+
+    /// One step of a running calibration: called about 10 times a second.
+    fn calibrate_tick(&mut self) {
+        use crate::calibrate::*;
+        let Some(c) = self.cal.as_ref() else { return };
+        let Some(kb) = self.kb.as_ref() else { return };
+        if let Some(until) = c.released_until {
+            let left = until.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                let secs = left.as_secs_f64().ceil() as u8;
+                self.cal_send(CalState::Released { secs_left: secs });
+                return;
+            }
+            let _ = kb.calibrate_min(false);
+            if let Err(e) = kb.calibrate_max(true) {
+                self.calibrate_stop(Some(format!("Couldn't start step 2: {e}")));
+                return;
+            }
+            let c = self.cal.as_mut().unwrap();
+            c.released_until = None;
+            c.last_new = Instant::now();
+            let total = c.real.len();
+            self.cal_send(CalState::Pressed { done: Vec::new(), total, idle_finish_in: None });
+            return;
+        }
+        let pages = (kb.matrix_positions() as usize).div_ceil(32) as u8;
+        let mut vals = Vec::new();
+        for p in 0..pages {
+            vals.push(kb.get_calibration_progress(p).unwrap_or_default());
+        }
+        let c = self.cal.as_mut().unwrap();
+        let before = c.done.len();
+        c.done.extend(pressed(&c.real, &vals));
+        if c.done.len() > before {
+            c.last_new = Instant::now();
+        }
+        let idle = c.last_new.elapsed();
+        let total = c.real.len();
+        if c.done.len() >= total || idle >= IDLE_FINISH {
+            self.calibrate_stop(None);
+            return;
+        }
+        let done: Vec<u8> = c.done.iter().copied().collect();
+        let idle_finish_in = (idle >= IDLE_FINISH / 2).then(|| (IDLE_FINISH - idle).as_secs() as u8);
+        self.cal_send(CalState::Pressed { done, total, idle_finish_in });
+    }
+
+    /// End the calibration; the keyboard saves what it measured.
+    fn calibrate_stop(&mut self, failed: Option<String>) {
+        use crate::calibrate::*;
+        let Some(c) = self.cal.take() else { return };
+        if let Some(kb) = self.kb.as_ref() {
+            // The keyboard can be slow to answer while calibrating: retry.
+            if c.released_until.is_none() {
+                for _ in 0..5 {
+                    if kb.calibrate_max(false).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            let _ = kb.calibrate_min(false);
+            // Time to store the calibration in flash.
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        // Let go of the keys only after the keyboard is back to normal.
+        drop(c._grab);
+        let st = match failed {
+            Some(e) => CalState::Failed(e),
+            None => {
+                let missing = c.real.iter().filter(|k| !c.done.contains(k)).map(|&k| c.names[k as usize].clone()).collect();
+                let done = if c.released_until.is_some() { 0 } else { c.done.len() };
+                CalState::Finished { done, total: c.real.len(), missing }
+            }
+        };
+        self.send(Event::Calibration(st));
     }
 
     fn send(&self, ev: Event) {
@@ -442,9 +579,23 @@ impl Worker {
                 }
             }
 
-            let wait = if self.depth { Duration::from_millis(1) } else { PING_EVERY };
+            let wait = if self.depth {
+                Duration::from_millis(1)
+            } else if self.cal.is_some() {
+                Duration::from_millis(100)
+            } else {
+                PING_EVERY
+            };
             match rx.recv_timeout(wait) {
                 Ok(cmd) => {
+                    let cmd = match cmd {
+                        Cmd::CalibrateStart | Cmd::CalibrateFinish | Cmd::Ping => cmd,
+                        _ if self.cal.is_some() => {
+                            self.send(Event::Error("Finish the calibration first".into()));
+                            continue;
+                        }
+                        _ => cmd,
+                    };
                     if let Err(e) = self.handle(cmd) {
                         self.send(Event::Error(format!("{e:#}")));
                         self.check_alive();
@@ -453,13 +604,17 @@ impl Worker {
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     self.stop_depth();
+                    self.calibrate_stop(Some("The app was closed".into()));
                     return;
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if self.depth {
                         self.pump_depth();
                     }
-                    if last_ping.elapsed() >= PING_EVERY {
+                    if self.cal.is_some() {
+                        self.calibrate_tick();
+                        last_ping = Instant::now();
+                    } else if last_ping.elapsed() >= PING_EVERY {
                         last_ping = Instant::now();
                         self.ping();
                     }
@@ -473,6 +628,10 @@ impl Worker {
     }
 
     fn drop_keyboard(&mut self, reason: String) {
+        if let Some(c) = self.cal.take() {
+            drop(c);
+            self.send(Event::Calibration(crate::calibrate::CalState::Failed("The keyboard went away during calibration. Plug it back in and calibrate again.".into())));
+        }
         self.kb = None;
         self.snap = None;
         self.depth = false;
@@ -779,6 +938,17 @@ impl Worker {
             }
             Cmd::Ping => {
                 self.send(Event::Idle);
+                Ok(())
+            }
+            Cmd::CalibrateStart => {
+                let r = self.calibrate_start();
+                if let Err(e) = &r {
+                    self.send(Event::Calibration(crate::calibrate::CalState::Failed(format!("{e:#}"))));
+                }
+                r
+            }
+            Cmd::CalibrateFinish => {
+                self.calibrate_stop(None);
                 Ok(())
             }
             Cmd::Backup => {

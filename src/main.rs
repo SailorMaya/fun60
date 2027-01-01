@@ -1,5 +1,6 @@
 //! FUN60: GTK settings app for the MonsGeek FUN60 keyboard.
 
+mod calibrate;
 mod device;
 mod keyboard_view;
 mod layout;

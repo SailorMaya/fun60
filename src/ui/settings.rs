@@ -13,6 +13,7 @@ const DEEP: &[u16] = &[300, 600, 900, 1200, 1680, 1800, 2700, 3600];
 #[derive(Clone)]
 pub struct Settings {
     pub page: adw::PreferencesPage,
+    pub calibration: super::calibration::Calibration,
     ctx: Rc<Ctx>,
     debounce: adw::SpinRow,
     os: adw::ComboRow,
@@ -108,12 +109,19 @@ impl Settings {
         page.add(&sleep);
 
         let maint = adw::PreferencesGroup::builder().title("Maintenance").build();
+        let calibration = super::calibration::Calibration::new(ctx.clone());
+        let cal_btn = gtk::Button::builder().label("Calibrate…").valign(gtk::Align::Center).build();
+        cal_btn.add_css_class("pill");
         let cal = adw::ActionRow::builder()
             .title("Calibration")
-            .subtitle("Guided calibration comes in a later version")
+            .subtitle("Measure every switch again, if keys trigger too early, too late or not at all")
             .build();
-        cal.set_sensitive(false);
+        cal.add_suffix(&cal_btn);
         maint.add(&cal);
+        {
+            let c = calibration.clone();
+            cal_btn.connect_clicked(move |b| c.present(b));
+        }
         let reset_btn = gtk::Button::builder().label("Factory reset…").valign(gtk::Align::Center).build();
         reset_btn.add_css_class("pill");
         reset_btn.add_css_class("destructive-action");
@@ -151,7 +159,7 @@ impl Settings {
             });
         }
 
-        let me = Self { page, ctx: ctx.clone(), debounce, os, wasd, anti, rt_stab, sleep_rows };
+        let me = Self { page, calibration, ctx: ctx.clone(), debounce, os, wasd, anti, rt_stab, sleep_rows };
 
         let deb = Rc::new(Debounce::default());
         let c = ctx.clone();

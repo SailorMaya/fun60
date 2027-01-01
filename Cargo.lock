@@ -1071,6 +1071,7 @@ dependencies = [
  "gtk4",
  "iot_driver",
  "libadwaita",
+ "libc",
  "monsgeek-keyboard",
  "monsgeek-transport",
  "pangocairo",

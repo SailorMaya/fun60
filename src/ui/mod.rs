@@ -1,6 +1,7 @@
 //! Main window: sidebar, pages, and the bridge to the device thread.
 
 mod actuation;
+mod calibration;
 mod colors;
 mod keymap;
 mod macros;
@@ -309,6 +310,7 @@ impl Ui {
                 self.colors.colors(slot, data);
             }
             Event::Progress(msg) => self.title.set_subtitle(&msg),
+            Event::Calibration(st) => self.settings.calibration.state(st),
             Event::Idle => {
                 // Only self-tests ping: quit when their commands are all done.
                 #[cfg(debug_assertions)]
