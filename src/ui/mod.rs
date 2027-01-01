@@ -325,6 +325,8 @@ impl Ui {
     /// FUN60_SELFTEST=snaptap pair Z + X, then remove the pair
     /// FUN60_SELFTEST=colors  save color slot 0 back unchanged
     /// FUN60_SELFTEST=backup  make a backup (no writes to the keyboard)
+    /// FUN60_SELFTEST=rtkey   change Esc's per-key values one by one, then put them back
+    ///                        (FUN60_TABLE_WRITES=1 makes it use whole-table writes)
     /// FUN60_SELFTEST=showcolors  lighting to color slot 1, then back as it was
     /// FUN60_SELFTEST=macros  read all macros, save the first used one back unchanged
     /// FUN60_SELFTEST=plan  no writes: restore plans for the current state and every backup
@@ -358,6 +360,17 @@ impl Ui {
                 }
             }
             "backup" => self.ctx.send_always(Cmd::Backup),
+            "rtkey" => {
+                // Esc: change each per-key value once, then put all of them back.
+                use crate::device::KeyEdit;
+                if let Some(k) = s.triggers.as_ref().and_then(|t| t.key(1)) {
+                    eprintln!("self-test: Esc per-key Rapid Trigger, start {k:?}");
+                    for e in [KeyEdit::RtPress(k.rt_press + 1), KeyEdit::RtLift(k.rt_lift + 2), KeyEdit::Lift(k.lift + 1), KeyEdit::Rapid(!k.rapid())] {
+                        self.ctx.send_always(Cmd::EditKeys(vec![1], e));
+                    }
+                    self.ctx.send_always(Cmd::SetKeyTriggers(vec![k]));
+                }
+            }
             "showcolors" => {
                 // Show color slot 1 (mode 13), then put the lighting back as it was.
                 if let Some(l) = s.led {
@@ -406,8 +419,8 @@ impl Ui {
                     self.ctx.send_always(Cmd::SetSleep(sl));
                 }
                 self.ctx.send_always(Cmd::SetProfile(s.profile));
-                if let Some(&raw) = s.triggers.as_ref().and_then(|t| t.press.get(1)) {
-                    self.ctx.send_always(Cmd::SetKeyActuation(vec![(1, raw)]));
+                if let Some(k) = s.triggers.as_ref().and_then(|t| t.key(1)) {
+                    self.ctx.send_always(Cmd::SetKeyTriggers(vec![k]));
                 }
                 esc(KeyLayer::Base);
                 esc(KeyLayer::Fn);
@@ -415,7 +428,7 @@ impl Ui {
                     self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
                 }
             }
-            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, showcolors, macros, backup, plan)"),
+            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, showcolors, macros, rtkey, backup, plan)"),
         }
     }
 }

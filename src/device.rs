@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use monsgeek_keyboard::{
-    Keyboard, KeyboardOptions, KeyTriggerSettings, RyKeyboard, TravelDepth,
+    Keyboard, KeyboardOptions, RyKeyboard, TravelDepth,
 };
 use monsgeek_transport::protocol::Profile;
 use monsgeek_transport::{ChecksumType, FlowControlTransport, HidDiscovery, Transport, TransportType};
@@ -38,7 +38,10 @@ pub enum Cmd {
     SetRtPressAll(u16),
     SetRtLiftAll(u16),
     /// Per-key actuation: (matrix position, raw travel).
-    SetKeyActuation(Vec<(u8, u16)>),
+    /// Set everything about some keys' triggers (actuation, release, Rapid Trigger).
+    SetKeyTriggers(Vec<KeyTrigger>),
+    /// Change one thing for some keys, on top of what the keyboard has then.
+    EditKeys(Vec<u8>, KeyEdit),
     Depth(bool),
     Backup,
     SetSleep(Sleep),
@@ -184,6 +187,68 @@ impl From<Options> for KeyboardOptions {
             rt_stability: o.rt_stability,
             wasd_swap: o.wasd_swap,
         }
+    }
+}
+
+/// One key's trigger settings, raw travel units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyTrigger {
+    pub pos: u8,
+    pub press: u16,
+    pub lift: u16,
+    /// Mode byte: base mode in the low bits, 0x80 = Rapid Trigger.
+    pub mode: u8,
+    pub rt_press: u16,
+    pub rt_lift: u16,
+}
+
+pub const RT_FLAG: u8 = 0x80;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyEdit {
+    Press(u16),
+    Lift(u16),
+    Rapid(bool),
+    RtPress(u16),
+    RtLift(u16),
+    /// Take over another key's settings (keeping each key's own base mode).
+    Like(KeyTrigger),
+}
+
+impl KeyEdit {
+    pub fn apply(self, k: KeyTrigger) -> KeyTrigger {
+        match self {
+            KeyEdit::Press(v) => KeyTrigger { press: v, ..k },
+            KeyEdit::Lift(v) => KeyTrigger { lift: v, ..k },
+            KeyEdit::Rapid(on) => k.with_rapid(on),
+            KeyEdit::RtPress(v) => KeyTrigger { rt_press: v, ..k },
+            KeyEdit::RtLift(v) => KeyTrigger { rt_lift: v, ..k },
+            KeyEdit::Like(o) => KeyTrigger { press: o.press, lift: o.lift, rt_press: o.rt_press, rt_lift: o.rt_lift, ..k }.with_rapid(o.rapid()),
+        }
+    }
+}
+
+impl KeyTrigger {
+    pub fn rapid(&self) -> bool {
+        self.mode & RT_FLAG != 0
+    }
+    pub fn with_rapid(mut self, on: bool) -> Self {
+        if on { self.mode |= RT_FLAG } else { self.mode &= !RT_FLAG }
+        self
+    }
+}
+
+impl Triggers {
+    pub fn key(&self, pos: u8) -> Option<KeyTrigger> {
+        let i = pos as usize;
+        Some(KeyTrigger {
+            pos,
+            press: *self.press.get(i)?,
+            lift: *self.lift.get(i)?,
+            mode: self.modes.get(i).copied().unwrap_or(0),
+            rt_press: *self.rt_press.get(i)?,
+            rt_lift: *self.rt_lift.get(i)?,
+        })
     }
 }
 
@@ -644,27 +709,18 @@ impl Worker {
                     all_named(s, |t, i| t.rt_lift[i] == raw)
                 })
             }
-            Cmd::SetKeyActuation(keys) => {
-                let trig = self
-                    .snap
-                    .as_ref()
-                    .and_then(|s| s.triggers.clone())
-                    .ok_or_else(|| anyhow!("trigger settings not loaded"))?;
-                for &(pos, raw) in &keys {
-                    let i = pos as usize;
-                    let mode = monsgeek_keyboard::ModeByte::from_u8(trig.modes.get(i).copied().unwrap_or(0));
-                    self.kb()?.set_key_trigger(&KeyTriggerSettings {
-                        key_index: pos,
-                        actuation: raw,
-                        deactuation: trig.lift.get(i).copied().unwrap_or(0),
-                        mode: mode.base,
-                        rapid_trigger: mode.rapid_trigger,
-                    })?;
-                }
-                self.verify("key actuation", |s| {
-                    s.triggers.as_ref().is_some_and(|t| {
-                        keys.iter().all(|&(p, raw)| t.press.get(p as usize) == Some(&raw))
-                    })
+            Cmd::EditKeys(keys, edit) => {
+                let trig = self.snap.as_ref().and_then(|s| s.triggers.clone()).ok_or_else(|| anyhow!("trigger settings not loaded"))?;
+                let want: Vec<KeyTrigger> = keys.iter().filter_map(|&p| trig.key(p)).map(|k| edit.apply(k)).collect();
+                self.write_triggers(&want)?;
+                self.verify("key settings", |s| {
+                    s.triggers.as_ref().is_some_and(|t| want.iter().all(|k| t.key(k.pos) == Some(*k)))
+                })
+            }
+            Cmd::SetKeyTriggers(keys) => {
+                self.write_triggers(&keys)?;
+                self.verify("key settings", |s| {
+                    s.triggers.as_ref().is_some_and(|t| keys.iter().all(|k| t.key(k.pos) == Some(*k)))
                 })
             }
             Cmd::Depth(on) => {
@@ -807,8 +863,9 @@ impl Worker {
         let mut failed = Vec::new();
         for (n, ch) in changes.iter().enumerate() {
             self.send(Event::Progress(format!("Restoring {}/{total}: {}", n + 1, ch.describe(&cur))));
+            let triggers = if let Change::Triggers(keys) = ch { Some(self.write_triggers(keys)) } else { None };
             let kb = self.kb()?;
-            let r: Result<()> = (|| {
+            let r: Result<()> = triggers.unwrap_or_else(|| (|| {
                 match ch {
                     Change::Profile(_) => {}
                     Change::Led(l) => l.write(kb)?,
@@ -821,18 +878,7 @@ impl Worker {
                         deep_bt: sl.deep_bt,
                         deep_24g: sl.deep_24g,
                     })?,
-                    Change::KeyTrigger { pos, press, lift, mode } => {
-                        let m = monsgeek_keyboard::ModeByte::from_u8(*mode);
-                        kb.set_key_trigger(&KeyTriggerSettings {
-                            key_index: *pos,
-                            actuation: *press,
-                            deactuation: *lift,
-                            mode: m.base,
-                            rapid_trigger: m.rapid_trigger,
-                        })?;
-                    }
-                    Change::RtPressAll(v) => kb.set_rt_press_all(TravelDepth::from_raw(*v))?,
-                    Change::RtLiftAll(v) => kb.set_rt_lift_all(TravelDepth::from_raw(*v))?,
+                    Change::Triggers(_) => {} // written below, it needs the whole device
                     Change::Key { pos, layer, raw } => {
                         let l = match layer {
                             KeyLayer::Base => Layer::Base,
@@ -851,7 +897,7 @@ impl Worker {
                     Change::NotRestorable(_) => return Err(anyhow!("can't be restored by this app")),
                 }
                 Ok(())
-            })();
+            })());
             if ch.touches_magnetism() {
                 std::thread::sleep(Duration::from_millis(60));
             }
@@ -901,6 +947,87 @@ impl Worker {
                 Err(_) => break,
             }
         }
+    }
+
+    /// Write per-key trigger settings: only values that differ from the snapshot.
+    /// A table with few changes gets per-key writes, one with many a whole-table write.
+    /// Only the last write commits to flash.
+    fn write_triggers(&mut self, want: &[KeyTrigger]) -> Result<()> {
+        use monsgeek_transport::command::{SetMultiMagnetismCommand, SetMultiMagnetismHeader};
+        use monsgeek_transport::protocol::magnetism as mag;
+        const PER_KEY_MAX: usize = 8;
+
+        enum Write {
+            Key(u8, u8, Vec<u8>),
+            Table(u8, Vec<u16>),
+        }
+        let trig = self
+            .snap
+            .as_ref()
+            .and_then(|s| s.triggers.clone())
+            .ok_or_else(|| anyhow!("trigger settings not loaded"))?;
+        let force_table = cfg!(debug_assertions) && std::env::var_os("FUN60_TABLE_WRITES").is_some();
+        let mut writes = Vec::new();
+        for (sub, table, get) in [
+            (mag::PRESS_TRAVEL, &trig.press, (|k: &KeyTrigger| k.press) as fn(&KeyTrigger) -> u16),
+            (mag::LIFT_TRAVEL, &trig.lift, |k| k.lift),
+            (mag::RT_PRESS, &trig.rt_press, |k| k.rt_press),
+            (mag::RT_LIFT, &trig.rt_lift, |k| k.rt_lift),
+        ] {
+            let mut values = table.clone();
+            let mut changed = Vec::new();
+            for k in want {
+                let i = k.pos as usize;
+                if i < values.len() && values[i] != get(k) {
+                    values[i] = get(k);
+                    changed.push((k.pos, get(k)));
+                }
+            }
+            if changed.is_empty() {
+                continue;
+            }
+            if changed.len() > PER_KEY_MAX || force_table {
+                writes.push(Write::Table(sub, values));
+            } else {
+                for (pos, v) in changed {
+                    writes.push(Write::Key(sub, pos, v.to_le_bytes().to_vec()));
+                }
+            }
+        }
+        for k in want {
+            if trig.modes.get(k.pos as usize).is_some_and(|&m| m != k.mode) {
+                writes.push(Write::Key(mag::KEY_MODE, k.pos, vec![k.mode]));
+            }
+        }
+
+        let kb = self.kb()?;
+        let tr = kb.transport();
+        let n = writes.len();
+        for (w, write) in writes.into_iter().enumerate() {
+            let last = w + 1 == n;
+            match write {
+                Write::Key(sub, pos, payload) => {
+                    let cmd = SetMultiMagnetismCommand { header: SetMultiMagnetismHeader::per_key(sub, pos, last), payload };
+                    tr.send_with_delay(&cmd, if last { 250 } else { 30 })?;
+                }
+                Write::Table(sub, values) => {
+                    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    let pages = bytes.len().div_ceil(56);
+                    for (page, chunk) in bytes.chunks(56).enumerate() {
+                        let commit = last && page + 1 == pages;
+                        let cmd = SetMultiMagnetismCommand {
+                            header: SetMultiMagnetismHeader::paged(sub, page as u8, commit),
+                            payload: chunk.to_vec(),
+                        };
+                        tr.send_with_delay(&cmd, if commit { 250 } else { 30 })?;
+                    }
+                }
+            }
+        }
+        if n > 0 {
+            std::thread::sleep(MAGNETISM_SETTLE);
+        }
+        Ok(())
     }
 
     fn read_macro(&self, slot: u8) -> Result<Macro> {
@@ -1038,6 +1165,16 @@ mod tests {
         // Esc and Tab point at the empty slot 0, like the FUN60 reports; A and D are a pair.
         s.snaptap = Some(vec![0, 0, 0, 4, 3]);
         assert_eq!(snaptap_pairs(&s), vec![(3, 4)]);
+    }
+
+    #[test]
+    fn key_edits() {
+        let k = KeyTrigger { pos: 1, press: 85, lift: 85, mode: 0x01, rt_press: 20, rt_lift: 20 };
+        assert!(KeyEdit::Rapid(true).apply(k).rapid());
+        assert_eq!(KeyEdit::Rapid(true).apply(k).mode, 0x81); // base mode kept
+        let like = KeyTrigger { pos: 9, press: 50, lift: 60, mode: 0x80, rt_press: 10, rt_lift: 11 };
+        let got = KeyEdit::Like(like).apply(k);
+        assert_eq!((got.pos, got.press, got.lift, got.mode, got.rt_press, got.rt_lift), (1, 50, 60, 0x81, 10, 11));
     }
 
     #[test]

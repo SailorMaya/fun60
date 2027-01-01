@@ -13,7 +13,7 @@ pinned to a tested commit in `Cargo.toml`. No background server is needed.
 | Overview | model, firmware, connection, profile switch, polling rate, backups, restore |
 | Lighting | effect, brightness, speed, color, rainbow, with a preview |
 | Key colors | paint keys and save them in one of the 5 color slots, show a slot |
-| Actuation | actuation/release for all keys, Rapid Trigger, per-key actuation, live key travel |
+| Actuation | actuation, release and Rapid Trigger (on/off and both distances) for all keys or per key, live key travel |
 | Snap-Tap | pair keys so only the last pressed of the two counts |
 | Keymap | base and Fn layer, any key, media or firmware action; back to the keycap |
 | Macros | record keys or type text, 50 slots, put a macro on a key |
@@ -28,7 +28,7 @@ and include the key tables, the 5 color slots and the 50 macros. Restore compare
 backup with the keyboard, lists every difference and writes only those. A factory
 reset makes a backup first.
 
-Not in the app (yet): calibration, Dynamic Keystroke, per-key Rapid Trigger distances.
+Not in the app (yet): calibration, Dynamic Keystroke.
 Firmware updates are left out on purpose.
 
 ## Build

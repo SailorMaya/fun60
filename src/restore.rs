@@ -3,7 +3,6 @@
 //! Only differences are written, so restoring a backup that matches the keyboard
 //! writes nothing at all.
 
-use std::collections::BTreeSet;
 
 use crate::device::{KeyLayer, Led, Options, Sleep, Snapshot};
 
@@ -15,9 +14,8 @@ pub enum Change {
     Debounce(u8),
     Options(Options),
     Sleep(Sleep),
-    KeyTrigger { pos: u8, press: u16, lift: u16, mode: u8 },
-    RtPressAll(u16),
-    RtLiftAll(u16),
+    /// Actuation, release and Rapid Trigger of the keys that differ, written as one batch.
+    Triggers(Vec<crate::device::KeyTrigger>),
     Key { pos: u8, layer: KeyLayer, raw: [u8; 4] },
     SnapTapClear(u8),
     SnapTapPair(u8, u8),
@@ -30,7 +28,7 @@ impl Change {
     pub fn touches_magnetism(&self) -> bool {
         matches!(
             self,
-            Change::KeyTrigger { .. } | Change::RtPressAll(_) | Change::RtLiftAll(_) | Change::SnapTapClear(_) | Change::SnapTapPair(..)
+            Change::Triggers(_) | Change::SnapTapClear(_) | Change::SnapTapPair(..)
         )
     }
 
@@ -44,15 +42,20 @@ impl Change {
             Change::Debounce(ms) => format!("Debounce to {ms} ms"),
             Change::Options(_) => "Keyboard mode and typing options".into(),
             Change::Sleep(_) => "Sleep timers".into(),
-            Change::KeyTrigger { pos, press, lift, mode } => format!(
-                "{}: types at {}, lets go at {}, Rapid Trigger {}",
-                name(*pos),
-                mm(*press),
-                mm(*lift),
-                if mode & 0x80 != 0 { "on" } else { "off" }
-            ),
-            Change::RtPressAll(v) => format!("Rapid Trigger press distance to {}", mm(*v)),
-            Change::RtLiftAll(v) => format!("Rapid Trigger release distance to {}", mm(*v)),
+            Change::Triggers(keys) => match keys.as_slice() {
+                [k] => format!(
+                    "{}: types at {}, lets go at {}, Rapid Trigger {}",
+                    name(k.pos),
+                    mm(k.press),
+                    mm(k.lift),
+                    if k.rapid() { format!("{} down / {} up", mm(k.rt_press), mm(k.rt_lift)) } else { "off".into() }
+                ),
+                _ => {
+                    let names: Vec<String> = keys.iter().take(8).map(|k| name(k.pos)).collect();
+                    let more = if keys.len() > 8 { format!(" and {} more", keys.len() - 8) } else { String::new() };
+                    format!("Actuation and Rapid Trigger of {} keys: {}{more}", keys.len(), names.join(", "))
+                }
+            },
             Change::Key { pos, layer, raw } => {
                 let action = iot_driver::key_action::KeyAction::from_config_bytes(*raw).to_string();
                 match layer {
@@ -110,25 +113,13 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
 
     if let (Some(b), Some(c)) = (&backup.triggers, &cur.triggers) {
         let at = |v: &Vec<u16>, i: usize| v.get(i).copied().unwrap_or(0);
-        let at8 = |v: &Vec<u8>, i: usize| v.get(i).copied().unwrap_or(0);
-        for i in named(cur) {
-            let (bp, bl, bm) = (at(&b.press, i), at(&b.lift, i), at8(&b.modes, i));
-            if (bp, bl, bm) != (at(&c.press, i), at(&c.lift, i), at8(&c.modes, i)) {
-                out.push(Change::KeyTrigger { pos: i as u8, press: bp, lift: bl, mode: bm });
-            }
-        }
-        // Rapid Trigger distances can only be written for all keys at once.
-        for (bv, cv, all, what) in [
-            (&b.rt_press, &c.rt_press, Change::RtPressAll as fn(u16) -> Change, "different Rapid Trigger press distances per key"),
-            (&b.rt_lift, &c.rt_lift, Change::RtLiftAll as fn(u16) -> Change, "different Rapid Trigger release distances per key"),
-        ] {
-            if named(cur).any(|i| at(bv, i) != at(cv, i)) {
-                let values: BTreeSet<u16> = named(cur).map(|i| at(bv, i)).collect();
-                match values.iter().next() {
-                    Some(&v) if values.len() == 1 => out.push(all(v)),
-                    _ => out.push(Change::NotRestorable(what.into())),
-                }
-            }
+        let keys: Vec<_> = named(cur)
+            .filter_map(|i| Some((b.key(i as u8)?, c.key(i as u8)?)))
+            .filter(|(bk, ck)| bk != ck)
+            .map(|(bk, _)| bk)
+            .collect();
+        if !keys.is_empty() {
+            out.push(Change::Triggers(keys));
         }
         for (bv, cv, what) in [(&b.bottom_deadzone, &c.bottom_deadzone, "bottom deadzones"), (&b.top_deadzone, &c.top_deadzone, "top deadzones")] {
             if !bv.is_empty() && named(cur).any(|i| at(bv, i) != at(cv, i)) {
@@ -229,6 +220,19 @@ mod tests {
         let mut b = s.clone();
         b.macros = Some(vec![Macro { slot: 0, repeat: 7, steps: vec![] }, Macro { slot: 1, repeat: 2, steps: vec![step] }]);
         assert_eq!(plan(&s, &b), vec![Change::Macro(Macro { slot: 1, repeat: 2, steps: vec![step] })]);
+    }
+
+    #[test]
+    fn per_key_rapid_trigger_is_restorable() {
+        use crate::device::Triggers;
+        let mut s = snap();
+        let t = Triggers { press: vec![0, 85, 85], lift: vec![0, 85, 85], rt_press: vec![0, 20, 25], rt_lift: vec![0, 20, 25], modes: vec![0, 0x80, 0x80], ..Default::default() };
+        s.triggers = Some(t.clone());
+        let mut b = s.clone();
+        let mut bt = t;
+        bt.rt_press[2] = 30; // only Tab's press distance differs
+        b.triggers = Some(bt.clone());
+        assert_eq!(plan(&s, &b), vec![Change::Triggers(vec![bt.key(2).unwrap()])]);
     }
 
     #[test]
