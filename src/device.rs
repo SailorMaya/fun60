@@ -595,9 +595,10 @@ impl Worker {
             }
             Cmd::SetSnapTap(a, b) => {
                 // Leave no half-pairs behind: clear old partners first.
-                for k in [a, b] {
-                    if self.snap.as_ref().and_then(|s| s.snaptap.as_ref()).and_then(|v| v.get(k as usize)).is_some_and(|&p| p != 0xFF) {
-                        self.kb()?.clear_snaptap(k)?;
+                let old: Vec<(u8, u8)> = self.snap.as_ref().map(snaptap_pairs).unwrap_or_default();
+                for (x, y) in old {
+                    if [a, b].iter().any(|k| *k == x || *k == y) && (x, y) != (a.min(b), a.max(b)) {
+                        self.kb()?.clear_snaptap(x)?;
                         std::thread::sleep(MAGNETISM_SETTLE);
                     }
                 }
@@ -860,6 +861,20 @@ pub fn backup_dir() -> PathBuf {
 }
 
 
+/// Real pairs only: both keys named and pointing at each other, each pair once (a < b).
+pub fn snaptap_pairs(s: &Snapshot) -> Vec<(u8, u8)> {
+    let Some(v) = &s.snaptap else { return Vec::new() };
+    let named = |i: usize| s.key_names.get(i).is_some_and(|n| !n.is_empty());
+    let mut out = Vec::new();
+    for (a, &b) in v.iter().enumerate() {
+        let b = b as usize;
+        if a < b && named(a) && named(b) && v.get(b) == Some(&(a as u8)) {
+            out.push((a as u8, b as u8));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -875,6 +890,15 @@ mod tests {
                 assert_eq!(parsed.to_string(), a.unwrap(), "{} round-trips", k.name);
             }
         }
+    }
+
+    #[test]
+    fn snaptap_only_mutual_named_pairs() {
+        let mut s = Snapshot::default();
+        s.key_names = vec!["".into(), "Esc".into(), "Tab".into(), "A".into(), "D".into()];
+        // Esc and Tab point at the empty slot 0, like the FUN60 reports; A and D are a pair.
+        s.snaptap = Some(vec![0, 0, 0, 4, 3]);
+        assert_eq!(snaptap_pairs(&s), vec![(3, 4)]);
     }
 
     #[test]

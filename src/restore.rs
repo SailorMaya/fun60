@@ -154,22 +154,16 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
         }
     }
 
-    if let (Some(b), Some(c)) = (&backup.snaptap, &cur.snaptap) {
-        let mut done = BTreeSet::new();
-        for i in named(cur) {
-            let (bp, cp) = (b.get(i).copied().unwrap_or(0xFF), c.get(i).copied().unwrap_or(0xFF));
-            if bp == cp || done.contains(&i) {
-                continue;
-            }
-            if cp != 0xFF {
-                out.push(Change::SnapTapClear(i as u8));
-                done.insert(cp as usize);
-            }
-            if bp != 0xFF {
-                out.push(Change::SnapTapPair(i as u8, bp));
-                done.insert(bp as usize);
-            }
-            done.insert(i);
+    if backup.snaptap.is_some() && cur.snaptap.is_some() {
+        // Compare real pairs only; the keyboard also reports junk like "paired with slot 0".
+        let mut b_named = backup.clone();
+        b_named.key_names = cur.key_names.clone();
+        let (want, have) = (crate::device::snaptap_pairs(&b_named), crate::device::snaptap_pairs(cur));
+        for &(a, _) in have.iter().filter(|p| !want.contains(p)) {
+            out.push(Change::SnapTapClear(a));
+        }
+        for &(a, b) in want.iter().filter(|p| !have.contains(p)) {
+            out.push(Change::SnapTapPair(a, b));
         }
     }
     out
@@ -202,9 +196,10 @@ mod tests {
     #[test]
     fn snaptap_pair_listed_once() {
         let mut s = snap();
-        s.snaptap = Some(vec![0xFF; 3]);
+        s.snaptap = Some(vec![0, 0, 0]);
         let mut b = s.clone();
         b.snaptap = Some(vec![0xFF, 2, 1]);
         assert_eq!(plan(&s, &b), vec![Change::SnapTapPair(1, 2)]);
+        assert_eq!(plan(&b, &s), vec![Change::SnapTapClear(1)]);
     }
 }

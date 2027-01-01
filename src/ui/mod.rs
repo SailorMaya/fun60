@@ -2,6 +2,7 @@
 
 mod actuation;
 mod keymap;
+mod snaptap;
 mod lighting;
 mod overview;
 mod settings;
@@ -45,10 +46,11 @@ impl Ctx {
     }
 }
 
-const PAGES: [(&str, &str, &str); 5] = [
+const PAGES: [(&str, &str, &str); 6] = [
     ("overview", "Overview", "go-home-symbolic"),
     ("lighting", "Lighting", "display-brightness-symbolic"),
     ("actuation", "Actuation", "go-down-symbolic"),
+    ("snaptap", "Snap-Tap", "input-gaming-symbolic"),
     ("keymap", "Keymap", "input-keyboard-symbolic"),
     ("settings", "Settings", "emblem-system-symbolic"),
 ];
@@ -65,12 +67,14 @@ pub fn build(app: &adw::Application) {
     let actuation = actuation::Actuation::new(ctx.clone());
     let settings = settings::Settings::new(ctx.clone());
     let keymap = keymap::Keymap::new(ctx.clone());
+    let snaptap = snaptap::SnapTap::new(ctx.clone());
 
     let pages = gtk::Stack::new();
     pages.set_transition_type(gtk::StackTransitionType::Crossfade);
     pages.add_named(&overview.page, Some("overview"));
     pages.add_named(&lighting.page, Some("lighting"));
     pages.add_named(&actuation.page, Some("actuation"));
+    pages.add_named(&snaptap.page, Some("snaptap"));
     pages.add_named(&keymap.page, Some("keymap"));
     pages.add_named(&settings.page, Some("settings"));
 
@@ -199,7 +203,7 @@ pub fn build(app: &adw::Application) {
         });
     }
 
-    let ui = Rc::new(Ui { ctx, window: window.clone(), title: content_title.clone(), main, searching, device_label, list, overview, lighting, actuation, keymap, settings });
+    let ui = Rc::new(Ui { ctx, window: window.clone(), title: content_title.clone(), main, searching, device_label, list, overview, lighting, actuation, snaptap, keymap, settings });
     glib::spawn_future_local(async move {
         while let Ok(ev) = ev_rx.recv().await {
             ui.handle(ev);
@@ -220,6 +224,7 @@ struct Ui {
     overview: overview::Overview,
     lighting: lighting::Lighting,
     actuation: actuation::Actuation,
+    snaptap: snaptap::SnapTap,
     keymap: keymap::Keymap,
     settings: settings::Settings,
 }
@@ -254,6 +259,7 @@ impl Ui {
                 self.overview.update(&s);
                 self.lighting.update(&s);
                 self.actuation.update(&s);
+                self.snaptap.update(&s);
                 self.keymap.update(&s);
                 self.settings.update(&s);
                 self.ctx.syncing.set(false);
@@ -290,6 +296,7 @@ impl Ui {
     /// FUN60_SELFTEST=base  only Esc on the base layer
     /// FUN60_SELFTEST=fn    only Esc on the Fn layer
     /// FUN60_SELFTEST=sleep only the sleep timers
+    /// FUN60_SELFTEST=snaptap pair Z + X, then remove the pair
     /// FUN60_SELFTEST=plan  no writes: restore plans for the current state and every backup
     /// Anything else does nothing.
     fn self_test(&self, s: &Snapshot) {
@@ -307,6 +314,19 @@ impl Ui {
         };
         match mode.as_str() {
             "base" => esc(KeyLayer::Base),
+            "snaptap" => {
+                // Pair Z and X, then remove the pair again; only if neither is paired now.
+                let pos = |n: &str| s.key_names.iter().position(|k| k == n).map(|p| p as u8);
+                if let (Some(z), Some(x), Some(v)) = (pos("Z"), pos("X"), &s.snaptap) {
+                    if v.get(z as usize) == Some(&0xFF) && v.get(x as usize) == Some(&0xFF) {
+                        eprintln!("self-test: Snap-Tap pair Z({z}) + X({x}), then remove it");
+                        self.ctx.send_always(Cmd::SetSnapTap(z, x));
+                        self.ctx.send_always(Cmd::ClearSnapTap(z));
+                    } else {
+                        eprintln!("self-test: Z or X is already paired, not touching them");
+                    }
+                }
+            }
             "sleep" => {
                 if let Some(sl) = s.sleep {
                     eprintln!("self-test: sleep = {sl:?}");
@@ -353,7 +373,7 @@ impl Ui {
                     self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
                 }
             }
-            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, plan)"),
+            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, plan)"),
         }
     }
 }
