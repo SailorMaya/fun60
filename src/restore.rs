@@ -131,23 +131,41 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
     if let (Some(b), Some(c)) = (&backup.keymap, &cur.keymap) {
         use iot_driver::key_action::KeyAction;
         let same = |x: [u8; 4], y: [u8; 4]| KeyAction::from_config_bytes(x) == KeyAction::from_config_bytes(y);
+        let is_fn = |raw: [u8; 4]| KeyAction::from_config_bytes(raw) == KeyAction::Fn;
+        let mut base = Vec::new();
+        let mut fn_layer = Vec::new();
         for i in named(cur) {
-            if cur.key_names[i] == "Fn" {
-                continue; // never touched, so the Fn layer can't be lost
-            }
             if let (Some(bs), Some(cs)) = (b.base.get(i), c.base.get(i)) {
                 if !same(bs.raw, cs.raw) {
-                    out.push(Change::Key { pos: i as u8, layer: KeyLayer::Base, raw: bs.raw });
+                    base.push(Change::Key { pos: i as u8, layer: KeyLayer::Base, raw: bs.raw });
                 }
             }
             if let (Some(bf), Some(cf)) = (&b.fn_layer, &c.fn_layer) {
                 if let (Some(bs), Some(cs)) = (bf.get(i), cf.get(i)) {
                     if !same(bs.raw, cs.raw) {
-                        out.push(Change::Key { pos: i as u8, layer: KeyLayer::Fn, raw: bs.raw });
+                        fn_layer.push(Change::Key { pos: i as u8, layer: KeyLayer::Fn, raw: bs.raw });
                     }
                 }
             }
         }
+        // At least one Fn key must remain, at the end and at every step on the way:
+        // keys that become Fn are written first.
+        let mut after: Vec<[u8; 4]> = c.base.iter().map(|k| k.raw).collect();
+        for ch in &base {
+            if let Change::Key { pos, raw, .. } = ch {
+                if let Some(slot) = after.get_mut(*pos as usize) {
+                    *slot = *raw;
+                }
+            }
+        }
+        let fn_left = named(cur).any(|i| after.get(i).is_some_and(|&r| is_fn(r)));
+        if !fn_left {
+            base.retain(|ch| !matches!(ch, Change::Key { pos, .. } if c.base.get(*pos as usize).is_some_and(|k| is_fn(k.raw))));
+            out.push(Change::NotRestorable("key assignments that would leave no Fn key".into()));
+        }
+        base.sort_by_key(|ch| !matches!(ch, Change::Key { raw, .. } if is_fn(*raw)));
+        out.extend(base);
+        out.extend(fn_layer);
     }
 
     if let (Some(b), Some(c)) = (&backup.colors, &cur.colors) {
@@ -233,6 +251,32 @@ mod tests {
         bt.rt_press[2] = 30; // only Tab's press distance differs
         b.triggers = Some(bt.clone());
         assert_eq!(plan(&s, &b), vec![Change::Triggers(vec![bt.key(2).unwrap()])]);
+    }
+
+    fn with_base(s: &Snapshot, base: &[[u8; 4]]) -> Snapshot {
+        use crate::device::{KeySlot, Keymap};
+        let mut s = s.clone();
+        s.keymap = Some(Keymap { base: base.iter().map(|&raw| KeySlot { raw, action: String::new() }).collect(), fn_layer: None });
+        s
+    }
+
+    #[test]
+    fn restore_keeps_a_fn_key() {
+        const FN: [u8; 4] = [10, 1, 0, 0];
+        const ESC: [u8; 4] = [0, 0, 41, 0];
+        const TAB: [u8; 4] = [0, 0, 43, 0];
+        let s = snap();
+        // Fn moves from Esc to Tab: Tab becomes Fn before Esc stops being Fn.
+        let cur = with_base(&s, &[[0; 4], FN, TAB]);
+        let b = with_base(&s, &[[0; 4], ESC, FN]);
+        assert_eq!(
+            plan(&cur, &b),
+            vec![Change::Key { pos: 2, layer: KeyLayer::Base, raw: FN }, Change::Key { pos: 1, layer: KeyLayer::Base, raw: ESC }]
+        );
+        // A backup without any Fn key: the Fn key is left alone.
+        let b = with_base(&s, &[[0; 4], ESC, TAB]);
+        let p = plan(&cur, &b);
+        assert!(matches!(p.as_slice(), [Change::NotRestorable(_)]), "{p:?}");
     }
 
     #[test]

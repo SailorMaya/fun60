@@ -326,10 +326,37 @@ impl Snapshot {
 }
 
 /// What a key sends when it is at its keycap's default, in the driver's text form.
+/// Base-layer keys that work as Fn (hold for the Fn layer).
+pub fn fn_keys(s: &Snapshot) -> Vec<u8> {
+    use iot_driver::key_action::KeyAction;
+    let Some(km) = &s.keymap else { return Vec::new() };
+    km.base
+        .iter()
+        .enumerate()
+        .filter(|(i, k)| {
+            s.key_names.get(*i).is_some_and(|n| !n.is_empty()) && KeyAction::from_config_bytes(k.raw) == KeyAction::Fn
+        })
+        .map(|(i, _)| i as u8)
+        .collect()
+}
+
+/// Whether setting base-layer key `pos` to `action` still leaves at least one Fn key.
+/// Without one the Fn layer (and its profile, Bluetooth and lighting keys) can't be reached.
+pub fn keeps_fn(s: &Snapshot, pos: u8, action: &str) -> bool {
+    use iot_driver::key_action::KeyAction;
+    if action.parse::<KeyAction>().is_ok_and(|a| a == KeyAction::Fn) {
+        return true;
+    }
+    fn_keys(s).iter().any(|&p| p != pos)
+}
+
+pub const LAST_FN_KEY: &str = "At least one key has to stay Fn, or the Fn layer can't be reached. Make another key Fn first.";
+
 pub fn default_action(key_name: &str, layer: KeyLayer) -> Option<String> {
     use iot_driver::key_action::KeyAction;
     match layer {
         KeyLayer::Fn => Some(KeyAction::Disabled.to_string()),
+        KeyLayer::Base if key_name == "Fn" => Some(KeyAction::Fn.to_string()),
         KeyLayer::Base => iot_driver::protocol::hid::key_code_from_name(key_name)
             .filter(|c| c.get() != 0)
             .map(|c| KeyAction::Key(c).to_string()),
@@ -803,9 +830,15 @@ impl Worker {
         if name.is_empty() {
             return Err(anyhow!("matrix position {pos} has no key"));
         }
-        // The keycap Fn key keeps Fn on the base layer, so the Fn layer can't be lost.
-        if name == "Fn" && layer == KeyLayer::Base {
-            return Err(anyhow!("The Fn key can't be changed here"));
+        // Any key may be remapped, the Fn key too, as long as one key stays Fn.
+        if layer == KeyLayer::Base {
+            let s = self.snap.as_ref().ok_or_else(|| anyhow!("not connected"))?;
+            if s.keymap.is_none() {
+                return Err(anyhow!("The key table couldn't be read, so the Fn check can't be made"));
+            }
+            if !keeps_fn(s, pos, action) {
+                return Err(anyhow!(LAST_FN_KEY));
+            }
         }
         let act: KeyAction = action.parse().map_err(|e| anyhow!("{e}"))?;
         let want = act.to_config_bytes();
@@ -1149,7 +1182,7 @@ mod tests {
     #[test]
     fn every_keycap_has_a_default() {
         for row in crate::layout::ROWS {
-            for k in row.iter().filter(|k| k.name != "Fn") {
+            for k in row.iter() {
                 let a = default_action(k.name, KeyLayer::Base);
                 assert!(a.is_some(), "no default for {}", k.name);
                 let parsed: iot_driver::key_action::KeyAction = a.clone().unwrap().parse().unwrap();
@@ -1165,6 +1198,26 @@ mod tests {
         // Esc and Tab point at the empty slot 0, like the FUN60 reports; A and D are a pair.
         s.snaptap = Some(vec![0, 0, 0, 4, 3]);
         assert_eq!(snaptap_pairs(&s), vec![(3, 4)]);
+    }
+
+    #[test]
+    fn at_least_one_fn_key() {
+        let fn_raw = [10, 1, 0, 0];
+        let slot = |raw: [u8; 4]| KeySlot { raw, action: String::new() };
+        let mut s = Snapshot::default();
+        s.key_names = vec!["".into(), "CapsLock".into(), "Fn".into(), "A".into()];
+        s.keymap = Some(Keymap { base: vec![slot([0; 4]), slot(fn_raw), slot(fn_raw), slot([0, 0, 4, 0])], fn_layer: None });
+        assert_eq!(fn_keys(&s), vec![1, 2]);
+        // Two Fn keys: either may become something else.
+        assert!(keeps_fn(&s, 2, "CapsLock"));
+        s.keymap.as_mut().unwrap().base[1] = slot([0, 0, 57, 0]);
+        // Now the Fn key is the only one: it can't change, other keys can.
+        assert!(!keeps_fn(&s, 2, "CapsLock"));
+        assert!(keeps_fn(&s, 2, "Fn"));
+        assert!(keeps_fn(&s, 3, "B"));
+        // Making another key Fn first, then the old one may change.
+        s.keymap.as_mut().unwrap().base[3] = slot(fn_raw);
+        assert!(keeps_fn(&s, 2, "CapsLock"));
     }
 
     #[test]

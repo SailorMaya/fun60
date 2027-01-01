@@ -5,6 +5,7 @@ mod colors;
 mod keymap;
 mod macros;
 mod snaptap;
+mod updates;
 mod lighting;
 mod overview;
 mod settings;
@@ -143,6 +144,9 @@ pub fn build(app: &adw::Application) {
     content_hb.set_title_widget(Some(&content_title));
     content_tv.add_top_bar(&content_hb);
     content_tv.add_top_bar(&banner);
+    let updates = updates::Updates::new(ctx.clone());
+    content_tv.add_top_bar(&updates.banner);
+    settings.page.add(&updates.group);
     content_tv.set_content(Some(&toasts));
     let content = adw::NavigationPage::new(&content_tv, "Overview");
 
@@ -219,6 +223,7 @@ pub fn build(app: &adw::Application) {
     });
 
     window.present();
+    updates.start(&window);
 }
 
 struct Ui {

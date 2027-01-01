@@ -7,7 +7,7 @@ use iot_driver::key_action::{CONSUMER_KEYS, KeyAction};
 
 use super::Ctx;
 use super::widgets::{keyboard_card, toggle_group};
-use crate::device::{Cmd, KeyLayer, Snapshot, default_action};
+use crate::device::{Cmd, KeyLayer, Snapshot, default_action, fn_keys, keeps_fn};
 use crate::keyboard_view::KeyboardView;
 
 /// Firmware actions offered besides plain keys and media keys.
@@ -40,6 +40,7 @@ pub struct Keymap {
     buttons: Rc<RefCell<HashMap<String, gtk::Button>>>,
     reset: gtk::Button,
     note: gtk::Label,
+    fn_list: gtk::Label,
 }
 
 impl Keymap {
@@ -54,6 +55,14 @@ impl Keymap {
             .build();
         lrow.add_suffix(&layers);
         top.add(&lrow);
+        let fn_row = adw::ActionRow::builder()
+            .title("Keys that work as Fn")
+            .subtitle("Any key can be Fn, the Fn key can be something else; one key always stays Fn.")
+            .build();
+        let fn_list = gtk::Label::builder().wrap(true).xalign(1.0).build();
+        fn_list.add_css_class("dim-label");
+        fn_row.add_suffix(&fn_list);
+        top.add(&fn_row);
         page.add(&top);
 
         let view = KeyboardView::new(false);
@@ -98,6 +107,7 @@ impl Keymap {
             buttons: Rc::new(RefCell::new(HashMap::new())),
             reset,
             note,
+            fn_list,
         };
         me.fill_actions();
         me.wire();
@@ -199,7 +209,6 @@ impl Keymap {
             return;
         };
         let layer = self.layer.get();
-        let name = s.key_names.get(pos as usize).cloned().unwrap_or_default();
         let now = s.slot(pos, layer).map(|k| k.action.clone());
         self.sel_group.set_title(&format!("{label} on the {}", self.layer_name()));
         self.sel_group.set_description(Some(&match &now {
@@ -210,10 +219,13 @@ impl Keymap {
         if let Some(b) = now.as_ref().and_then(|a| self.buttons.borrow().get(a).cloned()) {
             b.add_css_class("suggested-action");
         }
-        if name == "Fn" && layer == KeyLayer::Base {
-            self.set_editable(false, Some("The Fn key stays Fn, so you can't lose the Fn layer."));
-        } else if s.keymap.is_none() {
+        if s.keymap.is_none() {
             self.set_editable(false, Some("The key table couldn't be read from the keyboard."));
+        } else if layer == KeyLayer::Base && !keeps_fn(s, pos, "Disabled") {
+            self.set_editable(
+                false,
+                Some("This is the only key that works as Fn. Make another key Fn first, then this one can change."),
+            );
         } else {
             self.set_editable(true, None);
         }
@@ -247,7 +259,7 @@ impl Keymap {
             };
             let default = default_action(&name, layer);
             let is_default = match layer {
-                KeyLayer::Base => default.as_deref() == Some(slot.action.as_str()) || (name == "Fn" && slot.action == "Fn"),
+                KeyLayer::Base => default.as_deref() == Some(slot.action.as_str()),
                 KeyLayer::Fn => slot.action == "Disabled",
             };
             let sub = if is_default { None } else { Some((short(&slot.action), layer == KeyLayer::Base)) };
@@ -267,9 +279,20 @@ impl Keymap {
 
     pub fn update(&self, s: &Snapshot) {
         self.view.set_key_names(&s.key_names);
+        let names: Vec<String> = fn_keys(s).iter().map(|&p| keycap_label(s, p)).collect();
+        self.fn_list.set_label(&if names.is_empty() { "none".to_string() } else { names.join(", ") });
         self.refresh_view_with(s);
         self.selection_changed_with(Some(s));
     }
+}
+
+/// How a key is labelled on the keyboard drawing ("Caps", "Menu"), for lists.
+fn keycap_label(s: &Snapshot, pos: u8) -> String {
+    crate::layout::place(&s.key_names)
+        .iter()
+        .find(|k| k.pos == Some(pos))
+        .map(|k| k.def.label.to_string())
+        .unwrap_or_else(|| s.key_names.get(pos as usize).cloned().unwrap_or_default())
 }
 
 /// Fit an action name on a keycap.

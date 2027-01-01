@@ -5,6 +5,7 @@ mod keyboard_view;
 mod layout;
 mod macros;
 mod restore;
+mod update;
 mod ui;
 
 use adw::prelude::*;

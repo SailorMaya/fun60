@@ -378,8 +378,7 @@ impl Macros {
         let sel = self.view.selected_positions();
         let key_ok = sel.first().is_some_and(|&p| {
             let snap = self.ctx.snap.borrow();
-            let name = snap.as_ref().and_then(|s| s.key_names.get(p as usize).cloned()).unwrap_or_default();
-            !(name == "Fn" && self.layer() == KeyLayer::Base)
+            self.layer() == KeyLayer::Fn || snap.as_ref().is_some_and(|s| crate::device::keeps_fn(s, p, "Disabled"))
         });
         self.put.set_sensitive(saved && !changed && key_ok);
         self.assign_note.set_label(&if !saved || changed {
@@ -388,7 +387,7 @@ impl Macros {
             let used = self.keys_using(x.slot);
             if used.is_empty() { "Not on any key yet.".into() } else { format!("On {} now.", used.join(", ")) }
         } else if !key_ok {
-            "The Fn key itself can't get a macro on the base layer.".into()
+            crate::device::LAST_FN_KEY.into()
         } else {
             String::new()
         });
