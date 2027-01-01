@@ -43,6 +43,10 @@ pub enum Cmd {
     Depth(bool),
     Backup,
     SetSleep(Sleep),
+    /// Read a stored per-key color slot.
+    LoadColors(u8),
+    /// Write a stored per-key color slot (RGB per matrix position) and read it back.
+    SaveColors { slot: u8, data: Vec<u8> },
     /// Pair two matrix positions for Snap-Tap.
     SetSnapTap(u8, u8),
     ClearSnapTap(u8),
@@ -84,6 +88,8 @@ pub enum Event {
     Error(String),
     Depth { pos: u8, mm: f32 },
     BackupSaved(PathBuf),
+    /// A stored color slot's contents, RGB per matrix position.
+    Colors { slot: u8, data: Vec<u8> },
     /// Long operation progress, for a status line.
     Progress(String),
     RestorePlan { changes: Vec<String>, backup: Box<Snapshot> },
@@ -96,6 +102,31 @@ pub struct Led {
     pub speed: u8,
     pub rgb: [u8; 3],
     pub dazzle: bool,
+    /// Which stored color slot (0-4) is shown in mode 13.
+    #[serde(default)]
+    pub slot: u8,
+}
+
+/// LED mode that shows a stored per-key color slot.
+pub const MODE_OWN_COLORS: u8 = 13;
+/// Stored color slots on the keyboard.
+pub const COLOR_SLOTS: u8 = 5;
+
+impl Led {
+    fn write(&self, kb: &RyKeyboard) -> Result<()> {
+        kb.set_led_with_option(self.mode, self.brightness, self.speed, self.rgb[0], self.rgb[1], self.rgb[2], self.dazzle, self.slot)?;
+        Ok(())
+    }
+
+    /// Whether the keyboard shows what `want` asked for (color and rainbow don't apply to mode 13).
+    pub fn matches(&self, want: &Led) -> bool {
+        let common = self.mode == want.mode && self.brightness == want.brightness && self.speed == want.speed;
+        if want.mode == MODE_OWN_COLORS {
+            common && self.slot == want.slot
+        } else {
+            common && self.dazzle == want.dazzle
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,6 +437,7 @@ impl Worker {
             speed: p.speed,
             rgb: [p.color.r, p.color.g, p.color.b],
             dazzle: (p.direction & 0x0F) == monsgeek_keyboard::led::DAZZLE_ON,
+            slot: if p.mode as u8 == MODE_OWN_COLORS { p.direction >> 4 } else { 0 },
         });
         let sleep = kb.get_sleep_time().ok().map(|s| Sleep {
             idle_bt: s.idle_bt,
@@ -490,23 +522,26 @@ impl Worker {
                 self.verify("polling rate", |s| s.polling_rate == hz)
             }
             Cmd::SetLed(led) => {
-                self.kb()?.set_led(
-                    led.mode,
-                    led.brightness,
-                    led.speed,
-                    led.rgb[0],
-                    led.rgb[1],
-                    led.rgb[2],
-                    led.dazzle,
-                )?;
-                self.verify("lighting", |s| {
-                    s.led.is_some_and(|l| {
-                        l.mode == led.mode
-                            && l.brightness == led.brightness
-                            && l.speed == led.speed
-                            && l.dazzle == led.dazzle
-                    })
-                })
+                led.write(self.kb()?)?;
+                self.verify("lighting", |s| s.led.is_some_and(|l| l.matches(&led)))
+            }
+            Cmd::LoadColors(slot) => {
+                let data = self.kb()?.download_userpic(slot)?;
+                self.send(Event::Colors { slot, data });
+                Ok(())
+            }
+            Cmd::SaveColors { slot, data } => {
+                self.kb()?.upload_userpic(slot, &data)?;
+                std::thread::sleep(Duration::from_millis(100));
+                let back = self.kb()?.download_userpic(slot)?;
+                let n = data.len().min(back.len());
+                if back[..n] == data[..n] {
+                    self.send(Event::Saved(format!("Colors saved in slot {}", slot + 1)));
+                } else {
+                    self.send(Event::Error(format!("Slot {} reads back different colors", slot + 1)));
+                }
+                self.send(Event::Colors { slot, data: back });
+                Ok(())
             }
             Cmd::SetDebounce(ms) => {
                 self.kb()?.set_debounce(ms)?;
@@ -712,7 +747,7 @@ impl Worker {
             let r: Result<()> = (|| {
                 match ch {
                     Change::Profile(_) => {}
-                    Change::Led(l) => kb.set_led(l.mode, l.brightness, l.speed, l.rgb[0], l.rgb[1], l.rgb[2], l.dazzle)?,
+                    Change::Led(l) => l.write(kb)?,
                     Change::Rate(hz) => kb.set_polling_rate(*hz)?,
                     Change::Debounce(ms) => kb.set_debounce(*ms)?,
                     Change::Options(o) => kb.set_kb_options(&(*o).into())?,

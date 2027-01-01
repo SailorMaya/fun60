@@ -1,6 +1,7 @@
 //! Main window: sidebar, pages, and the bridge to the device thread.
 
 mod actuation;
+mod colors;
 mod keymap;
 mod snaptap;
 mod lighting;
@@ -46,9 +47,10 @@ impl Ctx {
     }
 }
 
-const PAGES: [(&str, &str, &str); 6] = [
+const PAGES: [(&str, &str, &str); 7] = [
     ("overview", "Overview", "go-home-symbolic"),
     ("lighting", "Lighting", "display-brightness-symbolic"),
+    ("colors", "Key colors", "applications-graphics-symbolic"),
     ("actuation", "Actuation", "go-down-symbolic"),
     ("snaptap", "Snap-Tap", "input-gaming-symbolic"),
     ("keymap", "Keymap", "input-keyboard-symbolic"),
@@ -67,12 +69,14 @@ pub fn build(app: &adw::Application) {
     let actuation = actuation::Actuation::new(ctx.clone());
     let settings = settings::Settings::new(ctx.clone());
     let keymap = keymap::Keymap::new(ctx.clone());
+    let colors = colors::Colors::new(ctx.clone());
     let snaptap = snaptap::SnapTap::new(ctx.clone());
 
     let pages = gtk::Stack::new();
     pages.set_transition_type(gtk::StackTransitionType::Crossfade);
     pages.add_named(&overview.page, Some("overview"));
     pages.add_named(&lighting.page, Some("lighting"));
+    pages.add_named(&colors.page, Some("colors"));
     pages.add_named(&actuation.page, Some("actuation"));
     pages.add_named(&snaptap.page, Some("snaptap"));
     pages.add_named(&keymap.page, Some("keymap"));
@@ -203,7 +207,7 @@ pub fn build(app: &adw::Application) {
         });
     }
 
-    let ui = Rc::new(Ui { ctx, window: window.clone(), title: content_title.clone(), main, searching, device_label, list, overview, lighting, actuation, snaptap, keymap, settings });
+    let ui = Rc::new(Ui { ctx, window: window.clone(), title: content_title.clone(), main, searching, device_label, list, overview, lighting, colors, actuation, snaptap, keymap, settings });
     glib::spawn_future_local(async move {
         while let Ok(ev) = ev_rx.recv().await {
             ui.handle(ev);
@@ -225,6 +229,7 @@ struct Ui {
     lighting: lighting::Lighting,
     actuation: actuation::Actuation,
     snaptap: snaptap::SnapTap,
+    colors: colors::Colors,
     keymap: keymap::Keymap,
     settings: settings::Settings,
 }
@@ -236,6 +241,7 @@ impl Ui {
                 Event::Snapshot(_) => eprintln!("event: Snapshot"),
                 Event::Depth { .. } => {}
                 Event::RestorePlan { changes, .. } => eprintln!("event: RestorePlan {changes:?}"),
+                Event::Colors { slot, data } => eprintln!("event: Colors slot {slot}, {} bytes, first {:?}", data.len(), &data[..data.len().min(12)]),
                 other => eprintln!("event: {other:?}"),
             }
         }
@@ -260,6 +266,7 @@ impl Ui {
                 self.lighting.update(&s);
                 self.actuation.update(&s);
                 self.snaptap.update(&s);
+                self.colors.update(&s);
                 self.keymap.update(&s);
                 self.settings.update(&s);
                 self.ctx.syncing.set(false);
@@ -275,6 +282,12 @@ impl Ui {
             Event::Error(msg) => {
                 self.title.set_subtitle("");
                 self.ctx.toast(&msg);
+                self.colors.refresh_state();
+            }
+            Event::Colors { slot, data } => {
+                #[cfg(debug_assertions)]
+                self.self_test_colors(slot, &data);
+                self.colors.colors(slot, data);
             }
             Event::Progress(msg) => self.title.set_subtitle(&msg),
             Event::RestorePlan { changes, backup } => self.confirm_restore(changes, backup),
@@ -297,6 +310,7 @@ impl Ui {
     /// FUN60_SELFTEST=fn    only Esc on the Fn layer
     /// FUN60_SELFTEST=sleep only the sleep timers
     /// FUN60_SELFTEST=snaptap pair Z + X, then remove the pair
+    /// FUN60_SELFTEST=colors  save color slot 0 back unchanged
     /// FUN60_SELFTEST=plan  no writes: restore plans for the current state and every backup
     /// Anything else does nothing.
     fn self_test(&self, s: &Snapshot) {
@@ -327,6 +341,7 @@ impl Ui {
                     }
                 }
             }
+            "colors" => eprintln!("self-test: colors: waiting for slot 0, then saving it back unchanged"),
             "sleep" => {
                 if let Some(sl) = s.sleep {
                     eprintln!("self-test: sleep = {sl:?}");
@@ -373,7 +388,18 @@ impl Ui {
                     self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
                 }
             }
-            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, plan)"),
+            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, plan)"),
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Ui {
+    fn self_test_colors(&self, slot: u8, data: &[u8]) {
+        thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
+        if std::env::var("FUN60_SELFTEST").as_deref() == Ok("colors") && slot == 0 && !DONE.with(|d| d.replace(true)) {
+            eprintln!("self-test: saving slot 0 back unchanged ({} bytes)", data.len());
+            self.ctx.send_always(Cmd::SaveColors { slot, data: data.to_vec() });
         }
     }
 }

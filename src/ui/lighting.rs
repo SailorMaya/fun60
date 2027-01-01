@@ -9,7 +9,7 @@ use crate::keyboard_view::KeyboardView;
 
 /// Effects that run on the keyboard by themselves. Music, screen sync and
 /// per-key pictures need the PC to stream data, so they are left out for now.
-const MODES: [(u8, &str); 21] = [
+const MODES: [(u8, &str); 22] = [
     (0, "Off"),
     (1, "Constant"),
     (2, "Breathing"),
@@ -23,6 +23,7 @@ const MODES: [(u8, &str); 21] = [
     (10, "Sine wave"),
     (11, "Kaleidoscope"),
     (12, "Line wave"),
+    (13, "Your own key colors"),
     (14, "Laser"),
     (15, "Circle wave"),
     (16, "Starry"),
@@ -36,6 +37,7 @@ const MODES: [(u8, &str); 21] = [
 #[derive(Clone)]
 pub struct Lighting {
     pub page: adw::PreferencesPage,
+    ctx: Rc<Ctx>,
     view: KeyboardView,
     mode: adw::ComboRow,
     brightness: gtk::Scale,
@@ -81,7 +83,7 @@ impl Lighting {
         cg.add(&rainbow);
         page.add(&cg);
 
-        let me = Self { page, view, mode, brightness, speed, color, rainbow };
+        let me = Self { page, ctx: ctx.clone(), view, mode, brightness, speed, color, rainbow };
 
         let deb = Rc::new(Debounce::default());
         let send = {
@@ -118,6 +120,7 @@ impl Lighting {
             speed: self.speed.value().round() as u8,
             rgb: [c.red(), c.green(), c.blue()].map(|v| (v * 255.0).round() as u8),
             dazzle: self.rainbow.is_active(),
+            slot: self.ctx.snap.borrow().as_ref().and_then(|s| s.led).map_or(0, |l| l.slot),
         }
     }
 

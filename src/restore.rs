@@ -80,7 +80,7 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
         out.push(Change::Profile(backup.profile));
     }
     if let Some(l) = backup.led {
-        if cur.led != Some(l) {
+        if !cur.led.is_some_and(|c| c.matches(&l) && (l.mode == crate::device::MODE_OWN_COLORS || c.rgb == l.rgb)) {
             out.push(Change::Led(l));
         }
     }

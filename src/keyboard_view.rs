@@ -148,6 +148,18 @@ impl KeyboardView {
         let st = self.st.borrow();
         st.selected.iter().map(|&i| st.keys[i].def.label).collect()
     }
+    /// Select every configurable key (multi-select views only).
+    pub fn select_all(&self) {
+        {
+            let mut st = self.st.borrow_mut();
+            if !st.multi {
+                return;
+            }
+            st.selected = st.keys.iter().enumerate().filter(|(_, k)| k.pos.is_some()).map(|(i, _)| i).collect();
+        }
+        self.area.queue_draw();
+        self.changed();
+    }
     pub fn clear_selection(&self) {
         self.st.borrow_mut().selected.clear();
         self.area.queue_draw();
@@ -255,6 +267,11 @@ fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
         }
 
         if st.selected.contains(&i) {
+            // Dark under pink, so the outline also shows on pink keys.
+            rounded(cr, x + 2.5, y + 2.5, kw - 5.0, kh - 5.0, 6.0);
+            cr.set_source_rgb(0.07, 0.07, 0.07);
+            cr.set_line_width(2.0);
+            let _ = cr.stroke();
             rounded(cr, x + 1.0, y + 1.0, kw - 2.0, kh - 2.0, 7.0);
             cr.set_source_rgb(PINK.0, PINK.1, PINK.2);
             cr.set_line_width(2.5);
