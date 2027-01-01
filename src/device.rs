@@ -929,8 +929,19 @@ impl Worker {
                 self.verify("release point", |s| all_named(s, |t, i| t.lift.get(i) == Some(&raw)))
             }
             Cmd::SetRapidTriggerAll(on) => {
-                self.kb()?.set_rapid_trigger_all(on)?;
-                std::thread::sleep(MAGNETISM_SETTLE);
+                // The keyboard ignores whole-table writes of key modes (the driver's
+                // set_rapid_trigger_all), so this goes key by key like per-key edits.
+                let s = self.snap.as_ref().ok_or_else(|| anyhow!("not connected"))?;
+                let trig = s.triggers.clone().ok_or_else(|| anyhow!("trigger settings not loaded"))?;
+                let want: Vec<KeyTrigger> = s
+                    .key_names
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| !n.is_empty())
+                    .filter_map(|(i, _)| trig.key(i as u8))
+                    .map(|k| k.with_rapid(on))
+                    .collect();
+                self.write_triggers(&want)?;
                 self.verify("Rapid Trigger setting", |s| {
                     all_named(s, |t, i| t.modes.get(i).is_some_and(|m| (m & 0x80 != 0) == on))
                 })
