@@ -102,6 +102,9 @@ pub fn latest() -> Result<Release> {
             ]));
             match curl {
                 Ok(json) => parse_release(&json),
+                Err(_) if gh_err.to_string().contains("No such file") => {
+                    Err(anyhow!("the repository is private and the GitHub CLI (gh) isn't installed"))
+                }
                 Err(_) => Err(anyhow!("GitHub couldn't be reached through gh ({gh_err}) or directly")),
             }
         }

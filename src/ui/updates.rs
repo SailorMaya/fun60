@@ -84,6 +84,14 @@ impl Updates {
         let m = self.clone();
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(update::latest).await;
+            #[cfg(debug_assertions)]
+            if std::env::var_os("FUN60_DEBUG").is_some() {
+                match &result {
+                    Ok(Ok(r)) => eprintln!("update-check: latest {} (running {}), newer: {}", r.version, update::current_version(), update::is_newer(&r.version, &update::current_version())),
+                    Ok(Err(e)) => eprintln!("update-check: failed: {e:#}"),
+                    Err(_) => eprintln!("update-check: failed"),
+                }
+            }
             m.busy.set(false);
             m.check_btn.set_sensitive(true);
             match result {
