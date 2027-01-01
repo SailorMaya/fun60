@@ -44,3 +44,13 @@ banner > revealer > widget {
   background: #2a2128;
   color: #eeeeee;
 }
+
+button.action-chip {
+  padding: 4px 12px;
+  min-height: 30px;
+  font-weight: 500;
+}
+button.action-chip.suggested-action {
+  background: #EEC1EB;
+  color: #121212;
+}

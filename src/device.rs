@@ -42,6 +42,29 @@ pub enum Cmd {
     SetKeyActuation(Vec<(u8, u16)>),
     Depth(bool),
     Backup,
+    /// Assign an action (in the driver's text form, e.g. "Escape", "Mute") to a key.
+    SetKey { pos: u8, layer: KeyLayer, action: String },
+    /// Put a key back to what its keycap says.
+    ResetKey { pos: u8, layer: KeyLayer },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyLayer {
+    Base,
+    Fn,
+}
+
+/// One key slot: the raw bytes the keyboard holds and their readable form.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeySlot {
+    pub raw: [u8; 4],
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Keymap {
+    pub base: Vec<KeySlot>,
+    pub fn_layer: Option<Vec<KeySlot>>,
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +161,8 @@ pub struct Snapshot {
     /// Name of each matrix position ("" where there is no key).
     pub key_names: Vec<String>,
     pub battery: Option<u8>,
+    #[serde(default)]
+    pub keymap: Option<Keymap>,
 }
 
 impl Snapshot {
@@ -150,6 +175,36 @@ impl Snapshot {
     pub fn raw(&self, mm: f64) -> u16 {
         (mm * self.precision_factor).round().clamp(0.0, u16::MAX as f64) as u16
     }
+    pub fn slot(&self, pos: u8, layer: KeyLayer) -> Option<&KeySlot> {
+        let km = self.keymap.as_ref()?;
+        match layer {
+            KeyLayer::Base => km.base.get(pos as usize),
+            KeyLayer::Fn => km.fn_layer.as_ref()?.get(pos as usize),
+        }
+    }
+}
+
+/// What a key sends when it is at its keycap's default, in the driver's text form.
+pub fn default_action(key_name: &str, layer: KeyLayer) -> Option<String> {
+    use iot_driver::key_action::KeyAction;
+    match layer {
+        KeyLayer::Fn => Some(KeyAction::Disabled.to_string()),
+        KeyLayer::Base => iot_driver::protocol::hid::key_code_from_name(key_name)
+            .filter(|c| c.get() != 0)
+            .map(|c| KeyAction::Key(c).to_string()),
+    }
+}
+
+fn slots(bytes: &[u8], count: usize) -> Vec<KeySlot> {
+    use iot_driver::key_action::KeyAction;
+    bytes
+        .chunks_exact(4)
+        .take(count)
+        .map(|c| {
+            let raw = [c[0], c[1], c[2], c[3]];
+            KeySlot { raw, action: KeyAction::from_config_bytes(raw).to_string() }
+        })
+        .collect()
 }
 
 pub fn spawn(events: async_channel::Sender<Event>) -> Sender<Cmd> {
@@ -353,7 +408,17 @@ impl Worker {
             bottom_deadzone: t.bottom_deadzone,
             top_deadzone: t.top_deadzone,
         });
-        let key_names = (0..kb.matrix_size()).map(|i| kb.matrix_key_name(i).to_string()).collect();
+        let key_names: Vec<String> = (0..kb.matrix_size()).map(|i| kb.matrix_key_name(i).to_string()).collect();
+        let kprofile = kb.active_profile();
+        let count = key_names.len();
+        let keymap = kb
+            .get_keymatrix(kprofile, monsgeek_transport::protocol::KeymatrixLayer::BASE, 8)
+            .ok()
+            .map(|base| Keymap {
+                base: slots(&base, count),
+                // The app writes the Fn table for Windows (sys 0), so read that one.
+                fn_layer: kb.get_fn_keymatrix(kprofile, 0, 8).ok().map(|f| slots(&f, count)),
+            });
         Ok(Snapshot {
             model,
             device_id,
@@ -372,6 +437,7 @@ impl Worker {
             triggers,
             key_names,
             battery: if kb.is_dongle() { kb.get_battery().ok().map(|b| b.level) } else { None },
+            keymap,
         })
     }
 
@@ -502,7 +568,60 @@ impl Worker {
                 self.backup(false);
                 Ok(())
             }
+            Cmd::SetKey { pos, layer, action } => self.set_key(pos, layer, &action),
+            Cmd::ResetKey { pos, layer } => {
+                let name = self.snap.as_ref().and_then(|s| s.key_names.get(pos as usize).cloned()).unwrap_or_default();
+                let action = default_action(&name, layer)
+                    .ok_or_else(|| anyhow!("{name} has no plain key to go back to"))?;
+                self.set_key(pos, layer, &action)
+            }
         }
+    }
+
+    fn set_key(&mut self, pos: u8, layer: KeyLayer, action: &str) -> Result<()> {
+        use iot_driver::key_action::KeyAction;
+        use monsgeek_transport::protocol::{Layer, MatrixPos};
+        let name = self.snap.as_ref().and_then(|s| s.key_names.get(pos as usize).cloned()).unwrap_or_default();
+        if name.is_empty() {
+            return Err(anyhow!("matrix position {pos} has no key"));
+        }
+        // The keycap Fn key keeps Fn on the base layer, so the Fn layer can't be lost.
+        if name == "Fn" && layer == KeyLayer::Base {
+            return Err(anyhow!("The Fn key can't be changed here"));
+        }
+        let act: KeyAction = action.parse().map_err(|e| anyhow!("{e}"))?;
+        let want = act.to_config_bytes();
+        let l = match layer {
+            KeyLayer::Base => Layer::Base,
+            KeyLayer::Fn => Layer::Fn,
+        };
+        let before = self.snap.as_ref().and_then(|s| s.keymap.clone());
+        iot_driver::keymap::set_key(self.kb()?, MatrixPos::new(pos), l, &act)?;
+        self.verify("key", |s| {
+            s.slot(pos, layer).is_some_and(|k| KeyAction::from_config_bytes(k.raw) == KeyAction::from_config_bytes(want))
+        })?;
+        // Guard: a key write must not touch any other key, on either layer.
+        if let (Some(before), Some(after)) = (before, self.snap.as_ref().and_then(|s| s.keymap.clone())) {
+            let names = self.snap.as_ref().map(|s| s.key_names.clone()).unwrap_or_default();
+            let mut changed = Vec::new();
+            let mut compare = |a: &[KeySlot], b: &[KeySlot], lname: &str, this: KeyLayer| {
+                for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                    if x.raw != y.raw && !(i == pos as usize && this == layer) {
+                        changed.push(format!("{lname} {}: {} → {}", names.get(i).map_or("?", |n| n.as_str()), x.action, y.action));
+                    }
+                }
+            };
+            compare(&before.base, &after.base, "base", KeyLayer::Base);
+            if let (Some(a), Some(b)) = (&before.fn_layer, &after.fn_layer) {
+                compare(a, b, "Fn", KeyLayer::Fn);
+            }
+            if !changed.is_empty() {
+                let msg = format!("Other keys changed too: {}", changed.join(", "));
+                eprintln!("fun60: {msg}");
+                self.send(Event::Error(msg));
+            }
+        }
+        Ok(())
     }
 
     fn stop_depth(&mut self) {
@@ -591,3 +710,33 @@ pub fn backup_dir() -> PathBuf {
     gtk::glib::user_data_dir().join("fun60").join("backups")
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "Reset" writes the keycap's keycode; a missing one would silence the key.
+    #[test]
+    fn every_keycap_has_a_default() {
+        for row in crate::layout::ROWS {
+            for k in row.iter().filter(|k| k.name != "Fn") {
+                let a = default_action(k.name, KeyLayer::Base);
+                assert!(a.is_some(), "no default for {}", k.name);
+                let parsed: iot_driver::key_action::KeyAction = a.clone().unwrap().parse().unwrap();
+                assert_eq!(parsed.to_string(), a.unwrap(), "{} round-trips", k.name);
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_positions() {
+        let mut names = vec![String::new(); 84];
+        names[83] = "RCtrl".into();
+        fix_key_names(Some(2307), &mut names);
+        assert_eq!(names[59], "RAlt");
+        assert_eq!(names[65], "Fn");
+        assert_eq!(names[71], "Application");
+        assert_eq!(names[77], "RCtrl");
+        assert_eq!(names[83], "");
+    }
+}

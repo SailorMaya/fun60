@@ -1,6 +1,7 @@
 //! Main window: sidebar, pages, and the bridge to the device thread.
 
 mod actuation;
+mod keymap;
 mod lighting;
 mod overview;
 mod settings;
@@ -63,18 +64,14 @@ pub fn build(app: &adw::Application) {
     let lighting = lighting::Lighting::new(ctx.clone());
     let actuation = actuation::Actuation::new(ctx.clone());
     let settings = settings::Settings::new(ctx.clone());
-    let keymap = adw::StatusPage::builder()
-        .icon_name("input-keyboard-symbolic")
-        .title("Keymap is next")
-        .description("Remapping keys, the Fn layer, macros and Snap-Tap come in the next version.")
-        .build();
+    let keymap = keymap::Keymap::new(ctx.clone());
 
     let pages = gtk::Stack::new();
     pages.set_transition_type(gtk::StackTransitionType::Crossfade);
     pages.add_named(&overview.page, Some("overview"));
     pages.add_named(&lighting.page, Some("lighting"));
     pages.add_named(&actuation.page, Some("actuation"));
-    pages.add_named(&keymap, Some("keymap"));
+    pages.add_named(&keymap.page, Some("keymap"));
     pages.add_named(&settings.page, Some("settings"));
 
     let searching = adw::StatusPage::builder()
@@ -200,7 +197,7 @@ pub fn build(app: &adw::Application) {
         });
     }
 
-    let ui = Rc::new(Ui { ctx, main, searching, device_label, list, overview, lighting, actuation, settings });
+    let ui = Rc::new(Ui { ctx, main, searching, device_label, list, overview, lighting, actuation, keymap, settings });
     glib::spawn_future_local(async move {
         while let Ok(ev) = ev_rx.recv().await {
             ui.handle(ev);
@@ -219,6 +216,7 @@ struct Ui {
     overview: overview::Overview,
     lighting: lighting::Lighting,
     actuation: actuation::Actuation,
+    keymap: keymap::Keymap,
     settings: settings::Settings,
 }
 
@@ -251,6 +249,7 @@ impl Ui {
                 self.overview.update(&s);
                 self.lighting.update(&s);
                 self.actuation.update(&s);
+                self.keymap.update(&s);
                 self.settings.update(&s);
                 self.ctx.syncing.set(false);
                 self.device_label.set_label(&format!("{}\n{}, firmware {}", s.model, s.connection, s.firmware_label()));
@@ -277,6 +276,15 @@ impl Ui {
         if std::env::var_os("FUN60_SELFTEST").is_none() || DONE.with(|d| d.replace(true)) {
             return;
         }
+        use crate::device::KeyLayer;
+        // FUN60_SELFTEST=fn: only write Esc's Fn-layer slot back, unchanged.
+        if std::env::var("FUN60_SELFTEST").as_deref() == Ok("fn") {
+            if let Some(k) = s.slot(1, KeyLayer::Fn) {
+                eprintln!("self-test: Esc Fn = {} (only this write)", k.action);
+                self.ctx.send_always(Cmd::SetKey { pos: 1, layer: KeyLayer::Fn, action: k.action.clone() });
+            }
+            return;
+        }
         eprintln!("self-test: writing current values back");
         if let Some(l) = s.led {
             self.ctx.send_always(Cmd::SetLed(l));
@@ -294,6 +302,16 @@ impl Ui {
             if let Some(&raw) = t.press.get(1) {
                 self.ctx.send_always(Cmd::SetKeyActuation(vec![(1, raw)]));
             }
+        }
+        // Esc (position 1) on both layers, unchanged; Q (8) back to its keycap, which it already is.
+        for layer in [KeyLayer::Base, KeyLayer::Fn] {
+            if let Some(k) = s.slot(1, layer) {
+                eprintln!("self-test: Esc {layer:?} = {}", k.action);
+                self.ctx.send_always(Cmd::SetKey { pos: 1, layer, action: k.action.clone() });
+            }
+        }
+        if s.slot(8, KeyLayer::Base).is_some_and(|k| k.action == "Q") {
+            self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
         }
     }
 }
