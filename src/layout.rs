@@ -1,8 +1,8 @@
 //! Physical layout of the FUN60 (61 keys, ANSI 60%).
 //!
 //! `name` is the key's name in the device database's matrix table, which is how a
-//! drawn key is matched to its matrix position. Fn has no position: the firmware
-//! handles it, so it can't be configured.
+//! drawn key is matched to its matrix position. On the magnetic FUN60, Fn is a
+//! magnetic key with a position of its own (see `device::fix_key_names`).
 
 pub struct KeyDef {
     pub label: &'static str,

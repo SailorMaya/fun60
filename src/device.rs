@@ -300,7 +300,8 @@ impl Worker {
             .map(|d| d.polling_rates().to_vec())
             .unwrap_or_default();
         kb.set_polling_rates(self.rates.clone());
-        if let Some(names) = registry.resolve_matrix_key_names(device_id, vid, pid) {
+        if let Some(mut names) = registry.resolve_matrix_key_names(device_id, vid, pid) {
+            fix_key_names(device_id, &mut names);
             kb.set_matrix_key_names(names);
         }
         if let Some(m) = matrix {
@@ -565,6 +566,25 @@ fn all_named(s: &Snapshot, check: impl Fn(&Triggers, usize) -> bool) -> bool {
         .enumerate()
         .filter(|(i, n)| !n.is_empty() && *i < t.press.len())
         .all(|(i, _)| check(t, i))
+}
+
+/// Corrections to the device database, checked by pressing the keys with the
+/// live key-travel monitor.
+///
+/// FUN60 Ultra (device 2307): the database guesses its matrix from a generic
+/// 61-key layout and gets the bottom-right corner wrong (RAlt 65, Application 77,
+/// RCtrl 83, no Fn). Measured on 2027-01-01: RAlt 59, Fn 65, Menu 71, RCtrl 77.
+fn fix_key_names(device_id: Option<i32>, names: &mut Vec<String>) {
+    let fixes: &[(usize, &str)] = match device_id {
+        Some(2307) => &[(59, "RAlt"), (65, "Fn"), (71, "Application"), (77, "RCtrl"), (83, "")],
+        _ => return,
+    };
+    for &(pos, name) in fixes {
+        if names.len() <= pos {
+            names.resize(pos + 1, String::new());
+        }
+        names[pos] = name.to_string();
+    }
 }
 
 pub fn backup_dir() -> PathBuf {

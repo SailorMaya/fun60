@@ -9,10 +9,11 @@ use super::{Ctx, Debounce};
 use crate::device::{Cmd, Snapshot, Triggers};
 use crate::keyboard_view::KeyboardView;
 
-/// Full travel used for the live view.
-const TRAVEL_MM: f64 = 4.0;
+/// Full travel, measured on the FUN60 Ultra's switches (they bottom out at 3.5 mm).
+const TRAVEL_MM: f64 = 3.5;
 const MIN_MM: f64 = 0.1;
-const MAX_MM: f64 = 3.5;
+/// Below bottom-out, so a key always types before it hits the bottom.
+const MAX_MM: f64 = 3.4;
 const RT_FLAG: u8 = 0x80;
 
 #[derive(Clone)]

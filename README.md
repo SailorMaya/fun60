@@ -26,6 +26,8 @@ Firmware updates are left out on purpose.
     cargo build --release
     ./target/release/fun60
 
+Or `./install.sh` to install `fun60` and a menu entry into ~/.local.
+
 Needs gtk4, libadwaita, hidapi, protobuf (protoc), alsa-lib, pipewire and clang to build,
 plus a udev rule that gives your user access to the keyboard's hidraw devices
 (VID 3151), for example:

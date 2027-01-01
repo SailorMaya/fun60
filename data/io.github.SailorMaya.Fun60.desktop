@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=FUN60
+Comment=Settings for the MonsGeek FUN60 keyboard
+Exec=fun60
+Icon=input-keyboard
+Terminal=false
+Categories=Settings;HardwareSettings;GTK;
+Keywords=keyboard;monsgeek;actuation;rapid trigger;rgb;
+StartupWMClass=io.github.SailorMaya.Fun60
