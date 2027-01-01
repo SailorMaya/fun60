@@ -55,6 +55,8 @@ pub struct Actuation {
     live_row: adw::ActionRow,
     /// Suppresses the per-key handlers while they are moved to match a new selection.
     moving_own: Rc<Cell<bool>>,
+    /// Set while an all-keys control is put back after "Cancel".
+    reverting: Rc<Cell<bool>>,
     /// Key travel: last reading per key (when, mm), to settle keys whose last report got lost.
     travel: Rc<RefCell<HashMap<u8, (std::time::Instant, f32)>>>,
     settle: Rc<RefCell<Option<glib::SourceId>>>,
@@ -97,7 +99,7 @@ impl Actuation {
 
         let all = adw::PreferencesGroup::builder()
             .title("All keys")
-            .description("These change every key, including keys with their own setting.")
+            .description("These change every key. If some keys have their own setting, you're asked before it's overwritten.")
             .build();
         let (prow, press) = scale_row("Actuation point", Some("How far down a key types"), (MIN_MM, MAX_MM, 0.01), 2);
         let (rrow, release) = scale_row("Release point", Some("How far up a key lets go"), (MIN_MM, MAX_MM, 0.01), 2);
@@ -163,6 +165,7 @@ impl Actuation {
             live,
             live_row,
             moving_own: Rc::new(Cell::new(false)),
+            reverting: Rc::default(),
             travel: Rc::default(),
             settle: Rc::default(),
         };
@@ -180,26 +183,109 @@ impl Actuation {
         self.ctx.snap.borrow().as_ref().map(|s| s.raw(mm))
     }
 
+    /// Names of keys whose `field` isn't what most keys have (their own setting).
+    fn own_keys(&self, field: Field) -> Vec<String> {
+        let snap = self.ctx.snap.borrow();
+        let Some(s) = snap.as_ref() else { return Vec::new() };
+        let (Some(t), Some(c)) = (s.triggers.as_ref(), common_key(s)) else { return Vec::new() };
+        named_positions(s)
+            .filter_map(|i| t.key(i as u8).map(|k| (i, k)))
+            .filter(|(_, k)| match field {
+                Field::Press => k.press != c.press,
+                Field::Lift => k.lift != c.lift,
+                Field::RtPress => k.rt_press != c.rt_press,
+                Field::RtLift => k.rt_lift != c.rt_lift,
+                Field::Rapid => k.rapid() != c.rapid(),
+            })
+            .map(|(i, _)| s.key_names[i].clone())
+            .collect()
+    }
+
+    /// Send an all-keys change, first asking if it overwrites keys with their own
+    /// setting. `undo` puts the control back when the answer is no.
+    fn confirm_all(&self, field: Field, what: &str, value: String, cmd: Cmd, undo: impl Fn() + 'static) {
+        let own = self.own_keys(field);
+        if own.is_empty() {
+            self.ctx.send(cmd);
+            return;
+        }
+        let n = own.len();
+        let names = if n <= 6 { own.join(", ") } else { format!("{} and {} more", own[..5].join(", "), n - 5) };
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Change the {what} for all keys?"))
+            .body(format!(
+                "{n} key{} {} {} own {what} ({names}). {} {value} like every other key.\n\nTo keep {}, change the other keys under Selected keys instead.",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "has" } else { "have" },
+                if n == 1 { "its" } else { "their" },
+                if n == 1 { "It gets" } else { "They get" },
+                if n == 1 { "it" } else { "them" },
+            ))
+            .build();
+        dialog.add_responses(&[("cancel", "Cancel"), ("all", "Change all keys")]);
+        dialog.set_response_appearance("all", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let ctx = self.ctx.clone();
+        let cmd = std::cell::RefCell::new(Some(cmd));
+        dialog.connect_response(None, move |_, r| {
+            if r == "all" {
+                if let Some(c) = cmd.borrow_mut().take() {
+                    ctx.send(c);
+                }
+            } else {
+                undo();
+            }
+        });
+        dialog.present(Some(&self.page));
+    }
+
     fn wire(&self) {
-        let slider = |scale: &gtk::Scale, make: fn(u16) -> Cmd| {
+        let slider = |scale: &gtk::Scale, field: Field, what: &'static str, make: fn(u16) -> Cmd, now: fn(&KeyTrigger) -> u16| {
             let deb = Rc::new(Debounce::default());
             let me = self.clone();
             scale.connect_value_changed(move |s| {
-                if me.ctx.syncing() {
+                if me.ctx.syncing() || me.reverting.get() {
                     return;
                 }
                 let Some(raw) = me.raw(s.value()) else { return };
-                let ctx = me.ctx.clone();
-                deb.run(600, move || ctx.send(make(raw)));
+                let (me2, s) = (me.clone(), s.clone());
+                deb.run(600, move || {
+                    let value = format!("{:.2} mm", s.value());
+                    let (m, sc) = (me2.clone(), s.clone());
+                    me2.confirm_all(field, what, value, make(raw), move || {
+                        // Back to what most keys have, without sending anything.
+                        let snap = m.ctx.snap.borrow();
+                        let back = snap.as_ref().and_then(|s| common_key(s).map(|c| s.mm(now(&c))));
+                        drop(snap);
+                        if let Some(v) = back {
+                            m.reverting.set(true);
+                            sc.set_value(v);
+                            m.reverting.set(false);
+                        }
+                    });
+                });
             });
         };
-        slider(&self.press, Cmd::SetActuationAll);
-        slider(&self.release, Cmd::SetReleaseAll);
-        slider(&self.rt_press, Cmd::SetRtPressAll);
-        slider(&self.rt_release, Cmd::SetRtLiftAll);
+        slider(&self.press, Field::Press, "actuation point", Cmd::SetActuationAll, |k| k.press);
+        slider(&self.release, Field::Lift, "release point", Cmd::SetReleaseAll, |k| k.lift);
+        slider(&self.rt_press, Field::RtPress, "Rapid Trigger press distance", Cmd::SetRtPressAll, |k| k.rt_press);
+        slider(&self.rt_release, Field::RtLift, "Rapid Trigger release distance", Cmd::SetRtLiftAll, |k| k.rt_lift);
 
-        let ctx = self.ctx.clone();
-        self.rapid.connect_active_notify(move |r| ctx.send(Cmd::SetRapidTriggerAll(r.is_active())));
+        let me = self.clone();
+        self.rapid.connect_active_notify(move |r| {
+            if me.ctx.syncing() || me.reverting.get() {
+                return;
+            }
+            let on = r.is_active();
+            let (m, sw) = (me.clone(), r.clone());
+            let value = if on { "Rapid Trigger on".to_string() } else { "Rapid Trigger off".to_string() };
+            me.confirm_all(Field::Rapid, "Rapid Trigger setting", value, Cmd::SetRapidTriggerAll(on), move || {
+                m.reverting.set(true);
+                sw.set_active(!on);
+                m.reverting.set(false);
+            });
+        });
 
         // Selected keys: each control sends one change, applied by the device thread on
         // top of what the keyboard has then, so quick changes can't undo each other.
@@ -460,6 +546,16 @@ impl Actuation {
             self.live.set_active(false);
         }
     }
+}
+
+/// One of the per-key trigger settings.
+#[derive(Clone, Copy)]
+enum Field {
+    Press,
+    Lift,
+    RtPress,
+    RtLift,
+    Rapid,
 }
 
 fn named_positions(s: &Snapshot) -> impl Iterator<Item = usize> + '_ {
