@@ -94,8 +94,39 @@ impl Overview {
             .build();
         open.add_css_class("flat");
         open.update_property(&[gtk::accessible::Property::Label("Open the backup folder")]);
+        let restore = gtk::Button::builder().label("Restore…").valign(gtk::Align::Center).build();
+        restore.add_css_class("pill");
         backup.add_suffix(&now);
+        backup.add_suffix(&restore);
         backup.add_suffix(&open);
+        {
+            let ctx = ctx.clone();
+            restore.connect_clicked(move |b| {
+                let filter = gtk::FileFilter::new();
+                filter.set_name(Some("FUN60 backups"));
+                filter.add_pattern("*.json");
+                let dialog = gtk::FileDialog::builder()
+                    .title("Choose a backup to restore")
+                    .initial_folder(&gio::File::for_path(backup_dir()))
+                    .default_filter(&filter)
+                    .modal(true)
+                    .build();
+                let win = b.root().and_downcast::<gtk::Window>();
+                let ctx = ctx.clone();
+                dialog.open(win.as_ref(), None::<&gio::Cancellable>, move |res| {
+                    let Ok(file) = res else { return };
+                    let Some(path) = file.path() else { return };
+                    match std::fs::read_to_string(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|s| serde_json::from_str::<Snapshot>(&s).map_err(|e| e.to_string()))
+                    {
+                        // The device thread compares it with the keyboard and asks first.
+                        Ok(snap) => ctx.send_always(Cmd::PlanRestore(Box::new(snap))),
+                        Err(e) => ctx.toast(&format!("Not a FUN60 backup: {e}")),
+                    }
+                });
+            });
+        }
         bgroup.add(&backup);
         page.add(&bgroup);
         {

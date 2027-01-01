@@ -199,7 +199,7 @@ pub fn build(app: &adw::Application) {
         });
     }
 
-    let ui = Rc::new(Ui { ctx, main, searching, device_label, list, overview, lighting, actuation, keymap, settings });
+    let ui = Rc::new(Ui { ctx, window: window.clone(), title: content_title.clone(), main, searching, device_label, list, overview, lighting, actuation, keymap, settings });
     glib::spawn_future_local(async move {
         while let Ok(ev) = ev_rx.recv().await {
             ui.handle(ev);
@@ -211,6 +211,8 @@ pub fn build(app: &adw::Application) {
 
 struct Ui {
     ctx: Rc<Ctx>,
+    window: adw::ApplicationWindow,
+    title: adw::WindowTitle,
     main: gtk::Stack,
     searching: adw::StatusPage,
     device_label: gtk::Label,
@@ -228,6 +230,7 @@ impl Ui {
             match &ev {
                 Event::Snapshot(_) => eprintln!("event: Snapshot"),
                 Event::Depth { .. } => {}
+                Event::RestorePlan { changes, .. } => eprintln!("event: RestorePlan {changes:?}"),
                 other => eprintln!("event: {other:?}"),
             }
         }
@@ -259,8 +262,16 @@ impl Ui {
                 self.list.set_sensitive(true);
                 self.main.set_visible_child_name("pages");
             }
-            Event::Saved(msg) => self.ctx.toast(&msg),
-            Event::Error(msg) => self.ctx.toast(&msg),
+            Event::Saved(msg) => {
+                self.title.set_subtitle("");
+                self.ctx.toast(&msg);
+            }
+            Event::Error(msg) => {
+                self.title.set_subtitle("");
+                self.ctx.toast(&msg);
+            }
+            Event::Progress(msg) => self.title.set_subtitle(&msg),
+            Event::RestorePlan { changes, backup } => self.confirm_restore(changes, backup),
             Event::Depth { pos, mm } => self.actuation.depth(pos, mm),
             Event::BackupSaved(path) => {
                 self.overview.backup_saved(&path);
@@ -272,49 +283,100 @@ impl Ui {
 
 #[cfg(debug_assertions)]
 impl Ui {
-    /// FUN60_SELFTEST=1: write every setting back unchanged, once, to test the write path.
+    /// Debug-only checks against a real keyboard, run once on the first snapshot.
+    /// Every write here uses the value the keyboard already has.
+    ///
+    /// FUN60_SELFTEST=all   write every setting back unchanged
+    /// FUN60_SELFTEST=base  only Esc on the base layer
+    /// FUN60_SELFTEST=fn    only Esc on the Fn layer
+    /// FUN60_SELFTEST=plan  no writes: restore plans for the current state and every backup
+    /// Anything else does nothing.
     fn self_test(&self, s: &Snapshot) {
-        thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
-        if std::env::var_os("FUN60_SELFTEST").is_none() || DONE.with(|d| d.replace(true)) {
-            return;
-        }
         use crate::device::KeyLayer;
-        // FUN60_SELFTEST=fn: only write Esc's Fn-layer slot back, unchanged.
-        if std::env::var("FUN60_SELFTEST").as_deref() == Ok("fn") {
-            if let Some(k) = s.slot(1, KeyLayer::Fn) {
-                eprintln!("self-test: Esc Fn = {} (only this write)", k.action);
-                self.ctx.send_always(Cmd::SetKey { pos: 1, layer: KeyLayer::Fn, action: k.action.clone() });
-            }
+        thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
+        let Ok(mode) = std::env::var("FUN60_SELFTEST") else { return };
+        if DONE.with(|d| d.replace(true)) {
             return;
         }
-        eprintln!("self-test: writing current values back");
-        if let Some(l) = s.led {
-            self.ctx.send_always(Cmd::SetLed(l));
-        }
-        self.ctx.send_always(Cmd::SetRate(s.polling_rate));
-        if let Some(d) = s.debounce {
-            self.ctx.send_always(Cmd::SetDebounce(d));
-        }
-        if let Some(o) = s.options {
-            self.ctx.send_always(Cmd::SetOptions(o));
-        }
-        self.ctx.send_always(Cmd::SetProfile(s.profile));
-        if let Some(t) = &s.triggers {
-            // Esc: its current actuation, unchanged.
-            if let Some(&raw) = t.press.get(1) {
-                self.ctx.send_always(Cmd::SetKeyActuation(vec![(1, raw)]));
-            }
-        }
-        // Esc (position 1) on both layers, unchanged; Q (8) back to its keycap, which it already is.
-        for layer in [KeyLayer::Base, KeyLayer::Fn] {
+        let esc = |layer: KeyLayer| {
             if let Some(k) = s.slot(1, layer) {
                 eprintln!("self-test: Esc {layer:?} = {}", k.action);
                 self.ctx.send_always(Cmd::SetKey { pos: 1, layer, action: k.action.clone() });
             }
+        };
+        match mode.as_str() {
+            "base" => esc(KeyLayer::Base),
+            "fn" => esc(KeyLayer::Fn),
+            "plan" => {
+                eprintln!("self-test: plan for the current state");
+                self.ctx.send_always(Cmd::PlanRestore(Box::new(s.clone())));
+                let mut files: Vec<_> = std::fs::read_dir(crate::device::backup_dir())
+                    .map(|d| d.flatten().map(|f| f.path()).collect())
+                    .unwrap_or_default();
+                files.sort();
+                for f in files {
+                    if let Some(b) = std::fs::read_to_string(&f).ok().and_then(|j| serde_json::from_str::<Snapshot>(&j).ok()) {
+                        eprintln!("self-test: plan for {}", f.display());
+                        self.ctx.send_always(Cmd::PlanRestore(Box::new(b)));
+                    }
+                }
+            }
+            "all" => {
+                eprintln!("self-test: writing current values back");
+                if let Some(l) = s.led {
+                    self.ctx.send_always(Cmd::SetLed(l));
+                }
+                self.ctx.send_always(Cmd::SetRate(s.polling_rate));
+                if let Some(d) = s.debounce {
+                    self.ctx.send_always(Cmd::SetDebounce(d));
+                }
+                if let Some(o) = s.options {
+                    self.ctx.send_always(Cmd::SetOptions(o));
+                }
+                if let Some(sl) = s.sleep {
+                    self.ctx.send_always(Cmd::SetSleep(sl));
+                }
+                self.ctx.send_always(Cmd::SetProfile(s.profile));
+                if let Some(&raw) = s.triggers.as_ref().and_then(|t| t.press.get(1)) {
+                    self.ctx.send_always(Cmd::SetKeyActuation(vec![(1, raw)]));
+                }
+                esc(KeyLayer::Base);
+                esc(KeyLayer::Fn);
+                if s.slot(8, KeyLayer::Base).is_some_and(|k| k.action == "Q") {
+                    self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
+                }
+            }
+            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, plan)"),
         }
-        if s.slot(8, KeyLayer::Base).is_some_and(|k| k.action == "Q") {
-            self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
+    }
+}
+
+impl Ui {
+    fn confirm_restore(&self, changes: Vec<String>, backup: Box<Snapshot>) {
+        if changes.is_empty() {
+            self.ctx.toast("Nothing to restore: the keyboard already matches this backup");
+            return;
         }
+        const SHOWN: usize = 12;
+        let mut body = changes.iter().take(SHOWN).map(|c| format!("• {c}")).collect::<Vec<_>>().join("\n");
+        if changes.len() > SHOWN {
+            body.push_str(&format!("\n…and {} more", changes.len() - SHOWN));
+        }
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Restore {} change{}?", changes.len(), if changes.len() == 1 { "" } else { "s" }))
+            .body(body)
+            .build();
+        dialog.add_responses(&[("cancel", "Cancel"), ("restore", "Restore")]);
+        dialog.set_response_appearance("restore", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let ctx = self.ctx.clone();
+        dialog.connect_response(None, move |_, r| {
+            if r == "restore" {
+                ctx.send_always(Cmd::Restore(backup.clone()));
+            }
+        });
+        dialog.present(Some(&self.window));
     }
 }
 

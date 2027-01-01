@@ -42,6 +42,14 @@ pub enum Cmd {
     SetKeyActuation(Vec<(u8, u16)>),
     Depth(bool),
     Backup,
+    SetSleep(Sleep),
+    /// Pair two matrix positions for Snap-Tap.
+    SetSnapTap(u8, u8),
+    ClearSnapTap(u8),
+    /// List what restoring this backup would change, without writing.
+    PlanRestore(Box<Snapshot>),
+    Restore(Box<Snapshot>),
+    FactoryReset,
     /// Assign an action (in the driver's text form, e.g. "Escape", "Mute") to a key.
     SetKey { pos: u8, layer: KeyLayer, action: String },
     /// Put a key back to what its keycap says.
@@ -76,6 +84,9 @@ pub enum Event {
     Error(String),
     Depth { pos: u8, mm: f32 },
     BackupSaved(PathBuf),
+    /// Long operation progress, for a status line.
+    Progress(String),
+    RestorePlan { changes: Vec<String>, backup: Box<Snapshot> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,7 +142,7 @@ pub struct Triggers {
     pub top_deadzone: Vec<u16>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sleep {
     pub idle_bt: u16,
     pub idle_24g: u16,
@@ -163,6 +174,9 @@ pub struct Snapshot {
     pub battery: Option<u8>,
     #[serde(default)]
     pub keymap: Option<Keymap>,
+    /// Snap-Tap partner per matrix position (0xFF = none).
+    #[serde(default)]
+    pub snaptap: Option<Vec<u8>>,
 }
 
 impl Snapshot {
@@ -438,6 +452,7 @@ impl Worker {
             key_names,
             battery: if kb.is_dongle() { kb.get_battery().ok().map(|b| b.level) } else { None },
             keymap,
+            snaptap: kb.get_snaptap_binds().ok(),
         })
     }
 
@@ -569,6 +584,54 @@ impl Worker {
                 Ok(())
             }
             Cmd::SetKey { pos, layer, action } => self.set_key(pos, layer, &action),
+            Cmd::SetSleep(sl) => {
+                self.kb()?.set_sleep_time(&monsgeek_keyboard::SleepTimeSettings {
+                    idle_bt: sl.idle_bt,
+                    idle_24g: sl.idle_24g,
+                    deep_bt: sl.deep_bt,
+                    deep_24g: sl.deep_24g,
+                })?;
+                self.verify("sleep timers", |s| s.sleep == Some(sl))
+            }
+            Cmd::SetSnapTap(a, b) => {
+                // Leave no half-pairs behind: clear old partners first.
+                for k in [a, b] {
+                    if self.snap.as_ref().and_then(|s| s.snaptap.as_ref()).and_then(|v| v.get(k as usize)).is_some_and(|&p| p != 0xFF) {
+                        self.kb()?.clear_snaptap(k)?;
+                        std::thread::sleep(MAGNETISM_SETTLE);
+                    }
+                }
+                self.kb()?.set_snaptap_pair(a, b)?;
+                std::thread::sleep(MAGNETISM_SETTLE);
+                self.verify("Snap-Tap pair", |s| {
+                    s.snaptap.as_ref().is_some_and(|v| v.get(a as usize) == Some(&b) && v.get(b as usize) == Some(&a))
+                })
+            }
+            Cmd::ClearSnapTap(k) => {
+                self.kb()?.clear_snaptap(k)?;
+                std::thread::sleep(MAGNETISM_SETTLE);
+                self.verify("Snap-Tap pair removal", |s| {
+                    s.snaptap.as_ref().is_some_and(|v| v.get(k as usize) == Some(&0xFF))
+                })
+            }
+            Cmd::PlanRestore(backup) => {
+                self.refresh()?;
+                let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+                let changes = crate::restore::plan(&cur, &backup).into_iter().map(|c| c.describe(&cur)).collect();
+                self.send(Event::RestorePlan { changes, backup });
+                Ok(())
+            }
+            Cmd::Restore(backup) => self.restore(&backup),
+            Cmd::FactoryReset => {
+                self.backup(false);
+                self.send(Event::Progress("Resetting the keyboard…".into()));
+                self.kb()?.reset()?;
+                std::thread::sleep(Duration::from_secs(3));
+                // The keyboard may re-enumerate; reconnect from scratch.
+                self.drop_keyboard("Reconnecting after the factory reset…".into());
+                self.send(Event::Saved("Factory reset done".into()));
+                Ok(())
+            }
             Cmd::ResetKey { pos, layer } => {
                 let name = self.snap.as_ref().and_then(|s| s.key_names.get(pos as usize).cloned()).unwrap_or_default();
                 let action = default_action(&name, layer)
@@ -620,6 +683,92 @@ impl Worker {
                 eprintln!("fun60: {msg}");
                 self.send(Event::Error(msg));
             }
+        }
+        Ok(())
+    }
+
+    fn restore(&mut self, backup: &Snapshot) -> Result<()> {
+        use crate::restore::Change;
+        use iot_driver::key_action::KeyAction;
+        use monsgeek_transport::protocol::{Layer, MatrixPos};
+        // Profile first: everything else belongs to the active profile.
+        if let Some(cur) = &self.snap {
+            if cur.profile != backup.profile {
+                self.send(Event::Progress(format!("Switching to profile {}…", backup.profile + 1)));
+                let p = Profile::try_from(backup.profile).map_err(|_| anyhow!("bad profile"))?;
+                self.kb()?.set_profile(p)?;
+                std::thread::sleep(MAGNETISM_SETTLE);
+            }
+        }
+        self.refresh()?;
+        let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+        let changes = crate::restore::plan(&cur, backup);
+        let total = changes.len();
+        let mut failed = Vec::new();
+        for (n, ch) in changes.iter().enumerate() {
+            self.send(Event::Progress(format!("Restoring {}/{total}: {}", n + 1, ch.describe(&cur))));
+            let kb = self.kb()?;
+            let r: Result<()> = (|| {
+                match ch {
+                    Change::Profile(_) => {}
+                    Change::Led(l) => kb.set_led(l.mode, l.brightness, l.speed, l.rgb[0], l.rgb[1], l.rgb[2], l.dazzle)?,
+                    Change::Rate(hz) => kb.set_polling_rate(*hz)?,
+                    Change::Debounce(ms) => kb.set_debounce(*ms)?,
+                    Change::Options(o) => kb.set_kb_options(&(*o).into())?,
+                    Change::Sleep(sl) => kb.set_sleep_time(&monsgeek_keyboard::SleepTimeSettings {
+                        idle_bt: sl.idle_bt,
+                        idle_24g: sl.idle_24g,
+                        deep_bt: sl.deep_bt,
+                        deep_24g: sl.deep_24g,
+                    })?,
+                    Change::KeyTrigger { pos, press, lift, mode } => {
+                        let m = monsgeek_keyboard::ModeByte::from_u8(*mode);
+                        kb.set_key_trigger(&KeyTriggerSettings {
+                            key_index: *pos,
+                            actuation: *press,
+                            deactuation: *lift,
+                            mode: m.base,
+                            rapid_trigger: m.rapid_trigger,
+                        })?;
+                    }
+                    Change::RtPressAll(v) => kb.set_rt_press_all(TravelDepth::from_raw(*v))?,
+                    Change::RtLiftAll(v) => kb.set_rt_lift_all(TravelDepth::from_raw(*v))?,
+                    Change::Key { pos, layer, raw } => {
+                        let l = match layer {
+                            KeyLayer::Base => Layer::Base,
+                            KeyLayer::Fn => Layer::Fn,
+                        };
+                        iot_driver::keymap::set_key(kb, MatrixPos::new(*pos), l, &KeyAction::from_config_bytes(*raw))?;
+                    }
+                    Change::SnapTapClear(k) => kb.clear_snaptap(*k)?,
+                    Change::SnapTapPair(a, b) => kb.set_snaptap_pair(*a, *b)?,
+                    Change::NotRestorable(_) => return Err(anyhow!("can't be restored by this app")),
+                }
+                Ok(())
+            })();
+            if ch.touches_magnetism() {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            if let Err(e) = r {
+                failed.push(format!("{}: {e:#}", ch.describe(&cur)));
+            }
+        }
+        std::thread::sleep(MAGNETISM_SETTLE);
+        self.refresh()?;
+        let now = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+        let left = crate::restore::plan(&now, backup)
+            .into_iter()
+            .filter(|c| !matches!(c, Change::NotRestorable(_)))
+            .count();
+        if failed.is_empty() && left == 0 {
+            self.send(Event::Saved(format!("Backup restored ({total} changes)")));
+        } else {
+            let mut msg = format!("Restore finished with {} problem(s)", failed.len() + left);
+            if !failed.is_empty() {
+                msg.push_str(&format!(": {}", failed.join("; ")));
+                eprintln!("fun60: restore failures: {failed:?}");
+            }
+            self.send(Event::Error(msg));
         }
         Ok(())
     }
