@@ -224,6 +224,17 @@ struct Ui {
 
 impl Ui {
     fn handle(&self, ev: Event) {
+        if std::env::var_os("FUN60_DEBUG").is_some() {
+            match &ev {
+                Event::Snapshot(_) => eprintln!("event: Snapshot"),
+                Event::Depth { .. } => {}
+                other => eprintln!("event: {other:?}"),
+            }
+        }
+        #[cfg(debug_assertions)]
+        if let Event::Snapshot(s) = &ev {
+            self.self_test(s);
+        }
         match ev {
             Event::Searching(reason) => {
                 self.main.set_visible_child_name("searching");
@@ -253,6 +264,35 @@ impl Ui {
             Event::BackupSaved(path) => {
                 self.overview.backup_saved(&path);
                 self.ctx.toast("Backup saved");
+            }
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Ui {
+    /// FUN60_SELFTEST=1: write every setting back unchanged, once, to test the write path.
+    fn self_test(&self, s: &Snapshot) {
+        thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
+        if std::env::var_os("FUN60_SELFTEST").is_none() || DONE.with(|d| d.replace(true)) {
+            return;
+        }
+        eprintln!("self-test: writing current values back");
+        if let Some(l) = s.led {
+            self.ctx.send_always(Cmd::SetLed(l));
+        }
+        self.ctx.send_always(Cmd::SetRate(s.polling_rate));
+        if let Some(d) = s.debounce {
+            self.ctx.send_always(Cmd::SetDebounce(d));
+        }
+        if let Some(o) = s.options {
+            self.ctx.send_always(Cmd::SetOptions(o));
+        }
+        self.ctx.send_always(Cmd::SetProfile(s.profile));
+        if let Some(t) = &s.triggers {
+            // Esc: its current actuation, unchanged.
+            if let Some(&raw) = t.press.get(1) {
+                self.ctx.send_always(Cmd::SetKeyActuation(vec![(1, raw)]));
             }
         }
     }
