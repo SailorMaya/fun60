@@ -1,14 +1,24 @@
 #!/bin/sh
-# Point the fun60-bin PKGBUILD at a release and fill in its checksum and .SRCINFO.
-# Usage: packaging/aur/bump.sh 0.3.0   (after the release workflow has attached the tarball)
+# Point both PKGBUILDs at a release and fill in the checksums and .SRCINFO:
+#   fun60      builds the tagged source
+#   fun60-bin  uses the binary the release workflow attached
+# Usage: packaging/aur/bump.sh 0.3.0   (after the release workflow has finished)
 set -eu
 v=${1:?usage: bump.sh VERSION}
-cd "$(dirname "$0")/fun60-bin"
-url="https://github.com/SailorMaya/fun60/releases/download/v$v/fun60-$v-x86_64.tar.gz.sha256"
-sum=$(curl -fsSL "$url" | cut -d' ' -f1)
-[ -n "$sum" ] || { echo "no checksum at $url" >&2; exit 1; }
-old=$(sed -n 's/^pkgver=//p' PKGBUILD)
-sed -i -e "s/^pkgver=.*/pkgver=$v/" -e "s/^sha256sums=.*/sha256sums=('$sum')/" PKGBUILD
-[ "$old" = "$v" ] || sed -i "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
-makepkg --printsrcinfo > .SRCINFO
-echo "fun60-bin $v: $sum"
+repo=https://github.com/SailorMaya/fun60
+cd "$(dirname "$0")"
+
+set_version() { # PKGBUILD-dir checksum
+  old=$(sed -n 's/^pkgver=//p' "$1/PKGBUILD")
+  sed -i -e "s/^pkgver=.*/pkgver=$v/" -e "s/^sha256sums=.*/sha256sums=('$2')/" "$1/PKGBUILD"
+  [ "$old" = "$v" ] || sed -i "s/^pkgrel=.*/pkgrel=1/" "$1/PKGBUILD"
+  (cd "$1" && makepkg --printsrcinfo > .SRCINFO)
+  echo "$1 $v: $2"
+}
+
+bin=$(curl -fsSL "$repo/releases/download/v$v/fun60-$v-x86_64.tar.gz.sha256" | cut -d' ' -f1)
+[ -n "$bin" ] || { echo "no release binary for v$v yet" >&2; exit 1; }
+src=$(curl -fsSL "$repo/archive/refs/tags/v$v.tar.gz" | sha256sum | cut -d' ' -f1)
+
+set_version fun60 "$src"
+set_version fun60-bin "$bin"

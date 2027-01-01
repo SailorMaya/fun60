@@ -37,28 +37,39 @@ It talks to the keyboard through the libraries of [monsgeek-akko-linux](https://
 
 Not in the app: Dynamic Keystroke (DKS), and firmware updates (left out on purpose).
 
-## Requirements
+## Install
 
-- A MonsGeek FUN60 or FUN60 Ultra, over the USB cable. Tested on a FUN60 Ultra with firmware v306.
-- Rust (cargo), GTK 4, libadwaita, protobuf (`protoc`), PipeWire, libpulse and clang to build. PipeWire and libpulse are only needed to link the driver library (its audio and screen features, which fun60 doesn't use); the finished app doesn't load them.
+```sh
+curl -fsSL https://raw.githubusercontent.com/SailorMaya/fun60/master/install.sh | bash
+```
 
-Arch:
+- **On Arch Linux** it makes a pacman package, and pacman asks before it installs anything. It uses the release binary (`fun60-bin`) when there is one, or builds the app (`fun60`), which takes a few minutes. The package brings the udev rule the app needs.
+- **On other distributions** it puts the latest release binary into `~/.local`, for x86-64 only. It offers to add the udev rule with sudo, and tells you if a library is missing or too old. The binary is built on Arch Linux, so it needs GTK 4.16 and libadwaita 1.7 or newer.
+
+Run it again to update. You need a MonsGeek FUN60 or FUN60 Ultra, over the USB cable. It's tested on a FUN60 Ultra with firmware v306.
+
+**Calibration and live key travel** also read the keyboard's input devices (`/dev/input/event*`). For those, add yourself to the `input` group and log in again: `sudo usermod -aG input "$USER"`. That lets your programs read every input device, which is why the installer only tells you about it.
+
+You can also do it by hand:
+
+### Arch Linux
+
+```sh
+mkdir -p fun60 && cd fun60
+curl -fLO https://raw.githubusercontent.com/SailorMaya/fun60/master/packaging/aur/fun60/PKGBUILD
+curl -fLO https://raw.githubusercontent.com/SailorMaya/fun60/master/packaging/aur/fun60/fun60.install
+makepkg -si
+```
+
+### From source
+
+Building needs Rust (cargo), GTK 4, libadwaita, protobuf (`protoc`), PipeWire, libpulse and clang. PipeWire and libpulse are only needed to link the driver library (its audio and screen features, which fun60 doesn't use); the finished app doesn't load them. On Arch:
 
 ```sh
 sudo pacman -S rust gtk4 libadwaita protobuf pipewire libpulse clang
 ```
 
-Your user also needs access to the keyboard's hidraw devices (vendor ID 3151). A udev rule like this one in `/etc/udev/rules.d/70-monsgeek.rules` gives it to the logged-in user:
-
-```
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", TAG+="uaccess"
-```
-
-Then run `sudo udevadm control --reload && sudo udevadm trigger` and plug the keyboard in again.
-
-Calibration and live key travel also read the keyboard's input devices (`/dev/input/event*`). For those, add yourself to the `input` group and log in again: `sudo usermod -aG input "$USER"`. That lets your programs read every input device, which is why nothing here does it for you.
-
-## Install
+Then:
 
 ```sh
 git clone https://github.com/SailorMaya/fun60.git
@@ -66,15 +77,19 @@ cd fun60
 ./install.sh
 ```
 
-This builds the app and installs `~/.local/bin/fun60` and a menu entry. The first build takes a few minutes. To try it without installing:
+Run from a clone, `install.sh` builds it into `~/.local/bin/fun60` with a menu entry, and offers to add the udev rule. This copy can update itself ("Update now" in the app). To try it without installing: `cargo run --release`.
 
-```sh
-cargo run --release
+The udev rule gives the logged-in user access to the keyboard's hidraw devices (vendor ID 3151):
+
 ```
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", TAG+="uaccess"
+```
+
+To add it by hand, put that line in `/etc/udev/rules.d/70-fun60.rules`, run `sudo udevadm control --reload && sudo udevadm trigger` and plug the keyboard in again.
 
 ## Troubleshooting
 
-- **"Not connected" at the bottom of the sidebar:** check the udev rule above, and that `lsusb` shows `3151:5030` (or another `3151:` ID).
+- **"Not connected" at the bottom of the sidebar:** check the udev rule (see [From source](#from-source)), and that `lsusb` shows `3151:5030` (or another `3151:` ID).
 - **Values jump or writes fail:** close `iot_driver tui` / `iot_driver serve` and the web driver while the app runs. Two programs talking to the keyboard at once get in each other's way.
 - **Open on a given page:** `FUN60_PAGE=actuation fun60` (overview, lighting, colors, actuation, snaptap, keymap, macros, settings).
 - **Debugging:** debug builds (`cargo run`) also have `FUN60_DEBUG=1`, which prints events, and `FUN60_SELFTEST=<mode>`, checks that write only values the keyboard already has (see `self_test` in `src/ui/mod.rs`).
@@ -91,9 +106,9 @@ Things found on the FUN60 Ultra (firmware v306) that the app works around:
 
 1. Bump `version` in `Cargo.toml`, commit and push.
 2. `gh release create vX.Y.Z --notes "..."`. The [Release binary](.github/workflows/release.yml) workflow then builds the binary on Arch Linux and attaches `fun60-X.Y.Z-x86_64.tar.gz` and its `.sha256` to the release. It stops if the tag and `Cargo.toml` disagree.
-3. For the AUR package `fun60-bin`: `packaging/aur/bump.sh X.Y.Z` puts the version and checksum in [`PKGBUILD`](packaging/aur/fun60-bin/PKGBUILD) and writes `.SRCINFO`. Commit that here, then copy `PKGBUILD`, `.SRCINFO` and `fun60-bin.install` into the AUR repository (`ssh://aur@aur.archlinux.org/fun60-bin.git`) and push.
+3. `packaging/aur/bump.sh X.Y.Z` puts the version and checksums in both PKGBUILDs ([`fun60`](packaging/aur/fun60/PKGBUILD) builds the tag, [`fun60-bin`](packaging/aur/fun60-bin/PKGBUILD) uses the release binary) and writes their `.SRCINFO`. Commit and push that: the installer reads the PKGBUILDs from here, so this is what makes the new version install. For the AUR, copy a package's folder into its AUR repository (`ssh://aur@aur.archlinux.org/fun60-bin.git`) and push.
 
-Builds with `FUN60_PACKAGED=<package name>` set (the release binaries are) don't offer "Update now": they tell you to update through your package manager instead. To test the binary build without a release, run the workflow by hand from the Actions tab; the tarball is kept as an artifact. `packaging/make-release-tarball.sh` does the same build locally.
+Builds with `FUN60_PACKAGED=<package name>` set (both packages and the release binaries are) don't offer "Update now": they tell you to run the installer again instead. To test the binary build without a release, run the workflow by hand from the Actions tab; the tarball is kept as an artifact. `packaging/make-release-tarball.sh` does the same build locally.
 
 ## Credits
 

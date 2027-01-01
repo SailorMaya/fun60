@@ -24,8 +24,8 @@ pub fn current_version() -> String {
 /// Where this copy was built from, for "Update now".
 pub const SOURCE_DIR: &str = env!("CARGO_MANIFEST_DIR");
 /// Set at build time (FUN60_PACKAGED=<package name>) for builds that a package manager
-/// installs, such as the release binaries the AUR package fun60-bin uses. Those never
-/// update themselves: the package manager does it.
+/// installs: the pacman packages fun60 and fun60-bin (which the installer makes), and
+/// the release binaries. Those never update themselves: running the installer again does.
 pub const PACKAGED: Option<&str> = option_env!("FUN60_PACKAGED");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +132,7 @@ pub fn self_update() -> Result<String> {
 /// The update command, for people who'd rather run it themselves.
 pub fn update_command() -> String {
     match PACKAGED {
-        Some(pkg) => format!("yay -Syu {pkg}"),
+        Some(_) => format!("curl -fsSL https://raw.githubusercontent.com/{REPO}/master/install.sh | bash"),
         None => format!("cd {SOURCE_DIR} && git pull && ./install.sh"),
     }
 }

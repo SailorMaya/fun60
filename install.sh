@@ -1,8 +1,197 @@
-#!/bin/sh
-# Build and install for the current user (~/.local).
-set -e
-cd "$(dirname "$0")"
-cargo install --path . --root "$HOME/.local" --locked
-install -Dm644 data/io.github.SailorMaya.Fun60.desktop "$HOME/.local/share/applications/io.github.SailorMaya.Fun60.desktop"
-update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
-echo "Installed: ~/.local/bin/fun60"
+#!/usr/bin/env bash
+# Installs fun60, or updates it:
+#
+#   curl -fsSL https://raw.githubusercontent.com/SailorMaya/fun60/master/install.sh | bash
+#
+# On Arch Linux it makes a pacman package, and pacman asks before it installs
+# anything. The package brings the udev rule the app needs. It uses the release
+# binary (fun60-bin) when there is one, or builds the app (fun60).
+# Elsewhere it puts the latest release binary into ~/.local, and offers to add
+# the udev rule with sudo.
+#
+# Run from a clone (./install.sh) it builds that clone into ~/.local instead.
+# "Update now" in the app does that.
+set -euo pipefail
+
+readonly REPO=https://github.com/SailorMaya/fun60
+readonly RAW=https://raw.githubusercontent.com/SailorMaya/fun60/master
+readonly RULE='SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", TAG+="uaccess"'
+readonly RULE_FILE=/etc/udev/rules.d/70-fun60.rules
+readonly DESKTOP=io.github.SailorMaya.Fun60.desktop
+
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+# Yes or no from the terminal. The script itself may be coming through the
+# standard input, and "Update now" in the app runs it without a terminal: then
+# the answer is no.
+ask() {
+  (: </dev/tty) 2>/dev/null || return 1
+  local answer
+  printf '%s' "$1" >/dev/tty
+  read -r answer </dev/tty || return 1
+  case "$answer" in
+    "" | [Yy]*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Whether a udev rule already gives access to the keyboard's hidraw devices.
+has_rule() {
+  grep -qsE '^[^#]*(hidraw[^#]*3151|3151[^#]*hidraw)' \
+    /etc/udev/rules.d/*.rules /run/udev/rules.d/*.rules /usr/lib/udev/rules.d/*.rules
+}
+
+udev_rule() {
+  has_rule && return 0
+  echo "fun60 needs a udev rule to talk to the keyboard:"
+  echo "  $RULE"
+  if ask "Add it as $RULE_FILE now? This uses sudo. [Y/n] "; then
+    printf '%s\n' '# fun60: let the logged-in user talk to MonsGeek keyboards (vendor 3151) over hidraw.' "$RULE" |
+      sudo tee "$RULE_FILE" >/dev/null
+    sudo udevadm control --reload
+    sudo udevadm trigger --subsystem-match=hidraw
+    echo "Added. Plug the keyboard in again if the app says \"Not connected\"."
+  else
+    echo "Skipped. To add it later:"
+    echo "  echo '$RULE' | sudo tee $RULE_FILE"
+    echo "  sudo udevadm control --reload && sudo udevadm trigger"
+  fi
+}
+
+input_tip() {
+  id -nG | tr ' ' '\n' | grep -qx input && return 0
+  echo "Calibration and live key travel also read the keyboard's input devices. For those, run"
+  echo "  sudo usermod -aG input \"\$USER\""
+  echo "and log in again. That lets your programs read every input device, so it's up to you."
+}
+
+path_tip() {
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) echo "~/.local/bin is not in your PATH yet. Add it, or log in again if your system does that." ;;
+  esac
+}
+
+# A copy from ./install.sh in ~/.local comes first in PATH and in the app menu.
+local_copy_tip() {
+  [ -e "$HOME/.local/bin/fun60" ] || return 0
+  echo "An older fun60 from ./install.sh is still in ~/.local and starts instead of this one. To remove it:"
+  echo "  rm ~/.local/bin/fun60 ~/.local/share/applications/$DESKTOP"
+}
+
+from_clone() {
+  cd "$1"
+  command -v cargo >/dev/null || fail "Building needs Rust (cargo). See $REPO#requirements"
+  cargo install --path . --root "$HOME/.local" --locked
+  install -Dm644 "data/$DESKTOP" "$HOME/.local/share/applications/$DESKTOP"
+  update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+  udev_rule
+  input_tip
+  # "Update now" shows this last line.
+  echo "Installed: ~/.local/bin/fun60"
+}
+
+# Whether the fun60-bin PKGBUILD points at a release binary that exists.
+bin_ready() {
+  [ "$(uname -m)" = x86_64 ] || return 1
+  local version sum
+  version=$(sed -n 's/^pkgver=//p' "$1")
+  sum=$(sed -n "s/^sha256sums=('\(.*\)')/\1/p" "$1")
+  [ -n "$sum" ] && [ "$sum" != SKIP ] &&
+    curl -fsIL -o /dev/null "$REPO/releases/download/v$version/fun60-$version-x86_64.tar.gz"
+}
+
+on_arch() {
+  local pkg=fun60
+  curl -fsSL -o bin.PKGBUILD "$RAW/packaging/aur/fun60-bin/PKGBUILD"
+  if bin_ready bin.PKGBUILD; then
+    pkg=fun60-bin
+  fi
+  mkdir "$pkg" && cd "$pkg"
+  curl -fsSLO "$RAW/packaging/aur/$pkg/PKGBUILD"
+  curl -fsSLO "$RAW/packaging/aur/$pkg/$pkg.install"
+
+  local new installed
+  new=$(sed -n 's/^pkgver=//p' PKGBUILD)-$(sed -n 's/^pkgrel=//p' PKGBUILD)
+  installed=$(pacman -Q "$pkg" 2>/dev/null | cut -d ' ' -f 2) || true
+  if [ "$installed" = "$new" ]; then
+    echo "fun60 $new is already installed."
+  else
+    if [ "$pkg" = fun60 ]; then
+      echo "Installing fun60 $new. Building it takes a few minutes."
+    else
+      echo "Installing fun60 $new from the release binary."
+    fi
+    makepkg --syncdeps --install --clean </dev/tty
+  fi
+  local_copy_tip
+  input_tip
+}
+
+elsewhere() {
+  [ "$(uname -m)" = x86_64 ] || fail "There are only builds for x86-64. To build it yourself: git clone $REPO && cd fun60 && ./install.sh"
+  local tag archive missing
+  tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$REPO/releases/latest")
+  tag=${tag##*/}
+  archive="fun60-${tag#v}-x86_64.tar.gz"
+  echo "Downloading $archive"
+  if ! curl -fsLO "$REPO/releases/download/$tag/$archive" ||
+    ! curl -fsLO "$REPO/releases/download/$tag/$archive.sha256"; then
+    fail "Release $tag has no binary yet. To build it yourself: git clone $REPO && cd fun60 && ./install.sh"
+  fi
+  sha256sum --check --quiet "$archive.sha256"
+  tar -xf "$archive"
+  cd "${archive%.tar.gz}"
+
+  # What the binary can't find on this system. Libraries that are too old lack
+  # some of its symbols.
+  missing=$(ldd -r fun60 2>&1 | grep -E 'not found|undefined symbol' || true)
+  if [ -n "$missing" ]; then
+    echo "Nothing was installed, because something is missing or too old:"
+    head -n 8 <<<"$missing"
+    echo
+    echo "fun60 needs GTK 4.16 and libadwaita 1.7, or newer. The binary is built on Arch Linux."
+    fail "To build it on this system instead: git clone $REPO && cd fun60 && ./install.sh"
+  fi
+  install -Dm755 fun60 "$HOME/.local/bin/fun60"
+  install -Dm644 "$DESKTOP" "$HOME/.local/share/applications/$DESKTOP"
+  update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+  udev_rule
+  input_tip
+  path_tip
+  echo "Installed fun60 ${tag#v} in ~/.local."
+}
+
+# Called at the very end, so that nothing runs if the download of this script
+# is cut off.
+main() {
+  [ "$EUID" -ne 0 ] || fail "Run this as a normal user. It asks for your password if it needs it."
+
+  local self="${BASH_SOURCE[0]:-}" dir
+  if [ -n "$self" ] && [ -f "$self" ]; then
+    dir=$(cd "$(dirname "$self")" && pwd)
+    if grep -qs '^name = "fun60"' "$dir/Cargo.toml"; then
+      from_clone "$dir"
+      return
+    fi
+  fi
+
+  # Not in /tmp, which is often in memory and may be too small for a build.
+  local cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+  mkdir -p "$cache"
+  # Not local: it is still needed when the script ends.
+  folder=$(mktemp -d "$cache/fun60-install.XXXXXX")
+  trap 'rm -rf -- "$folder"' EXIT
+  cd "$folder"
+
+  if command -v pacman >/dev/null && command -v makepkg >/dev/null; then
+    on_arch
+  else
+    elsewhere
+  fi
+}
+
+main "$@"
