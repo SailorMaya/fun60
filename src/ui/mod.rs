@@ -325,6 +325,7 @@ impl Ui {
     /// FUN60_SELFTEST=snaptap pair Z + X, then remove the pair
     /// FUN60_SELFTEST=colors  save color slot 0 back unchanged
     /// FUN60_SELFTEST=backup  make a backup (no writes to the keyboard)
+    /// FUN60_SELFTEST=showcolors  lighting to color slot 1, then back as it was
     /// FUN60_SELFTEST=macros  read all macros, save the first used one back unchanged
     /// FUN60_SELFTEST=plan  no writes: restore plans for the current state and every backup
     /// Anything else does nothing.
@@ -357,6 +358,15 @@ impl Ui {
                 }
             }
             "backup" => self.ctx.send_always(Cmd::Backup),
+            "showcolors" => {
+                // Show color slot 1 (mode 13), then put the lighting back as it was.
+                if let Some(l) = s.led {
+                    eprintln!("self-test: lighting to color slot 0, then back to {l:?}");
+                    let own = crate::device::Led { mode: crate::device::MODE_OWN_COLORS, dazzle: false, slot: 0, ..l };
+                    self.ctx.send_always(Cmd::SetLed(own));
+                    self.ctx.send_always(Cmd::SetLed(l));
+                }
+            }
             "macros" => self.ctx.send_always(Cmd::LoadMacros),
             "colors" => eprintln!("self-test: colors: waiting for slot 0, then saving it back unchanged"),
             "sleep" => {
@@ -405,7 +415,7 @@ impl Ui {
                     self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
                 }
             }
-            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, macros, backup, plan)"),
+            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, showcolors, macros, backup, plan)"),
         }
     }
 }

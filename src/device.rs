@@ -26,7 +26,6 @@ const RETRY_EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub enum Cmd {
-    Refresh,
     SetProfile(u8),
     SetRate(u16),
     SetLed(Led),
@@ -543,7 +542,6 @@ impl Worker {
 
     fn handle(&mut self, cmd: Cmd) -> Result<()> {
         match cmd {
-            Cmd::Refresh => self.refresh(),
             Cmd::SetProfile(p) => {
                 let profile = Profile::try_from(p).map_err(|_| anyhow!("bad profile {p}"))?;
                 self.kb()?.set_profile(profile)?;
