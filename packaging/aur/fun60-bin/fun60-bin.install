@@ -1,0 +1,15 @@
+post_install() {
+  udevadm control --reload 2>/dev/null || true
+  udevadm trigger --subsystem-match=hidraw 2>/dev/null || true
+  cat <<'MSG'
+==> fun60: plug the keyboard in again if the app says "Not connected".
+==> Calibration and live key travel also read the keyboard's input devices.
+==> To allow that, add yourself to the input group and log in again:
+==>   sudo usermod -aG input "$USER"
+==> (That lets your programs read every input device, so it's left to you.)
+MSG
+}
+
+post_upgrade() {
+  udevadm control --reload 2>/dev/null || true
+}

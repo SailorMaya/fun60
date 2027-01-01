@@ -139,6 +139,8 @@ impl Updates {
         let self_update = update::can_self_update();
         if self_update {
             body.push_str("“Update now” gets the new version from GitHub and builds it, which takes a few minutes. Restart the app afterwards.");
+        } else if update::PACKAGED.is_some() {
+            body.push_str(&format!("Update it like your other packages, for example with:\n{}", update::update_command()));
         } else {
             body.push_str(&format!("To update, run:\n{}", update::update_command()));
         }

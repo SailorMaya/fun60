@@ -23,6 +23,10 @@ pub fn current_version() -> String {
 }
 /// Where this copy was built from, for "Update now".
 pub const SOURCE_DIR: &str = env!("CARGO_MANIFEST_DIR");
+/// Set at build time (FUN60_PACKAGED=<package name>) for builds that a package manager
+/// installs, such as the release binaries the AUR package fun60-bin uses. Those never
+/// update themselves: the package manager does it.
+pub const PACKAGED: Option<&str> = option_env!("FUN60_PACKAGED");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
@@ -105,9 +109,11 @@ pub fn latest() -> Result<Release> {
     }
 }
 
-/// Whether "Update now" can work: the source folder is still there and is a git checkout.
+/// Whether "Update now" can work: not a packaged build, and the source folder is still
+/// there and is a git checkout.
 pub fn can_self_update() -> bool {
-    Path::new(SOURCE_DIR).join(".git").exists() && Path::new(SOURCE_DIR).join("install.sh").exists()
+    PACKAGED.is_none()
+        && Path::new(SOURCE_DIR).join(".git").exists() && Path::new(SOURCE_DIR).join("install.sh").exists()
 }
 
 /// Pull the new version and install it. Blocking and slow (it compiles): off the UI thread.
@@ -125,7 +131,10 @@ pub fn self_update() -> Result<String> {
 
 /// The update command, for people who'd rather run it themselves.
 pub fn update_command() -> String {
-    format!("cd {SOURCE_DIR} && git pull && ./install.sh")
+    match PACKAGED {
+        Some(pkg) => format!("yay -Syu {pkg}"),
+        None => format!("cd {SOURCE_DIR} && git pull && ./install.sh"),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

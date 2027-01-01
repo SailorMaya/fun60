@@ -1,0 +1,46 @@
+name: Release binary
+
+# Builds the x86_64 binary for the AUR package fun60-bin on Arch Linux and attaches it
+# to the GitHub release. Run by hand (Actions → Release binary → Run workflow) to test
+# the build without a release: the tarball is then kept as a workflow artifact.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm --needed git rust gtk4 libadwaita hidapi protobuf alsa-lib pipewire clang github-cli
+
+      - uses: actions/checkout@v4
+
+      - name: Build and pack
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          packaging/make-release-tarball.sh dist
+
+      - name: Check the version matches the tag
+        if: github.event_name == 'release'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          test "v$version" = "${{ github.event.release.tag_name }}" || { echo "Cargo.toml has $version, the tag is ${{ github.event.release.tag_name }}"; exit 1; }
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/*.tar.gz dist/*.sha256 --clobber -R "$GITHUB_REPOSITORY"
+
+      - name: Keep as artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fun60-x86_64
+          path: dist/

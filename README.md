@@ -56,6 +56,8 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", TAG+="uaccess"
 
 Then run `sudo udevadm control --reload && sudo udevadm trigger` and plug the keyboard in again.
 
+Calibration and live key travel also read the keyboard's input devices (`/dev/input/event*`). For those, add yourself to the `input` group and log in again: `sudo usermod -aG input "$USER"`. That lets your programs read every input device, which is why nothing here does it for you.
+
 ## Install
 
 ```sh
@@ -87,7 +89,11 @@ Things found on the FUN60 Ultra (firmware v306) that the app works around:
 
 ## Releasing
 
-Bump `version` in `Cargo.toml`, commit and push, then `gh release create vX.Y.Z --notes "..."`.
+1. Bump `version` in `Cargo.toml`, commit and push.
+2. `gh release create vX.Y.Z --notes "..."`. The [Release binary](.github/workflows/release.yml) workflow then builds the binary on Arch Linux and attaches `fun60-X.Y.Z-x86_64.tar.gz` and its `.sha256` to the release. It stops if the tag and `Cargo.toml` disagree.
+3. For the AUR package `fun60-bin`: `packaging/aur/bump.sh X.Y.Z` puts the version and checksum in [`PKGBUILD`](packaging/aur/fun60-bin/PKGBUILD) and writes `.SRCINFO`. Commit that here, then copy `PKGBUILD`, `.SRCINFO` and `fun60-bin.install` into the AUR repository (`ssh://aur@aur.archlinux.org/fun60-bin.git`) and push.
+
+Builds with `FUN60_PACKAGED=<package name>` set (the release binaries are) don't offer "Update now": they tell you to update through your package manager instead. To test the binary build without a release, run the workflow by hand from the Actions tab; the tarball is kept as an artifact. `packaging/make-release-tarball.sh` does the same build locally.
 
 ## Credits
 
