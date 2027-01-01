@@ -91,18 +91,36 @@ pub fn evdev_to_hid(code: u32) -> Option<u8> {
 /// How long a key stays down when the timing is even (ms).
 pub const HOLD_MS: u16 = 20;
 
-/// Even timing: each step waits `pause` once every key is up again, and only
-/// HOLD_MS while a key is still held, so a long pause never holds a key down
-/// long enough to auto-repeat. (A step's delay is the wait after it.)
-pub fn even_timing(steps: &mut [MacroStep], pause: u16) {
-    let mut held = std::collections::BTreeSet::new();
-    for s in steps.iter_mut() {
-        if s.down {
-            held.insert(s.code);
+/// Untangle overlapping keys (typing fast, the next key goes down before the last
+/// one is up): every key except a modifier is let go right after it goes down.
+/// Modifiers (Shift, Ctrl, Alt, Super) keep wrapping the keys pressed with them.
+pub fn one_key_at_a_time(steps: &[MacroStep]) -> Vec<MacroStep> {
+    let modifier = |c: u8| (0xE0..=0xE7).contains(&c);
+    let mut out = Vec::with_capacity(steps.len());
+    let mut released_early = std::collections::BTreeMap::<u8, usize>::new();
+    for s in steps {
+        if modifier(s.code) {
+            out.push(*s);
+        } else if s.down {
+            out.push(*s);
+            out.push(MacroStep { down: false, ..*s });
+            *released_early.entry(s.code).or_default() += 1;
+        } else if let Some(n) = released_early.get_mut(&s.code).filter(|n| **n > 0) {
+            *n -= 1; // already let go
         } else {
-            held.remove(&s.code);
+            out.push(*s);
         }
-        s.delay = if held.is_empty() { pause } else { HOLD_MS.min(pause) };
+    }
+    out
+}
+
+/// Even timing: `pause` after each keystroke (a release followed by the next
+/// press, or the end), HOLD_MS everywhere else, so a long pause never holds a key
+/// down long enough to auto-repeat. A step's delay is the wait after it.
+pub fn even_timing(steps: &mut [MacroStep], pause: u16) {
+    for i in 0..steps.len() {
+        let stroke_ends = !steps[i].down && steps.get(i + 1).is_none_or(|next| next.down);
+        steps[i].delay = if stroke_ends { pause } else { HOLD_MS.min(pause) };
     }
 }
 
@@ -141,6 +159,7 @@ pub fn from_recording(events: &[(u8, bool, u64)], keep_timing: bool, delay: u16)
         })
         .collect();
     if !keep_timing {
+        steps = one_key_at_a_time(&steps);
         even_timing(&mut steps, delay);
     }
     steps
@@ -240,7 +259,8 @@ mod tests {
         let s = from_recording(&ev, true, 30);
         assert_eq!(s.iter().map(|s| s.delay).collect::<Vec<_>>(), vec![120, 380, 30]);
         // Even timing: short while a key is down, the pause once it's up.
-        assert_eq!(from_recording(&ev, false, 30).iter().map(|s| s.delay).collect::<Vec<_>>(), vec![20, 30, 20]);
+        // (B, still down at the end, is let go so it can't stay stuck.)
+        assert_eq!(from_recording(&ev, false, 30).iter().map(|s| s.delay).collect::<Vec<_>>(), vec![20, 30, 20, 30]);
     }
 
     #[test]
@@ -251,6 +271,18 @@ mod tests {
         assert_eq!(delays, vec![(0x04, true, 20), (0x04, false, 1000), (0xE1, true, 20), (0x05, true, 20), (0x05, false, 20), (0xE1, false, 1000)]);
         let rec = from_recording(&[(0x04, true, 0), (0x04, false, 5), (0x05, true, 900), (0x05, false, 950)], false, 300);
         assert_eq!(rec.iter().map(|s| s.delay).collect::<Vec<_>>(), vec![20, 300, 20, 300]);
+    }
+
+    #[test]
+    fn overlapping_keys_get_the_pause_too() {
+        // "am" typed fast: m goes down before a is up. Shift+B keeps its shift.
+        let st = |code, down| MacroStep { code, down, delay: 0 };
+        let rec = [st(0x04, true), st(0x10, true), st(0x04, false), st(0x10, false), st(0xE1, true), st(0x05, true), st(0x05, false), st(0xE1, false)];
+        let mut s = one_key_at_a_time(&rec);
+        even_timing(&mut s, 500);
+        let got: Vec<(u8, bool, u16)> = s.iter().map(|s| (s.code, s.down, s.delay)).collect();
+        assert_eq!(got, vec![(0x04, true, 20), (0x04, false, 500), (0x10, true, 20), (0x10, false, 500), (0xE1, true, 20), (0x05, true, 20), (0x05, false, 20), (0xE1, false, 500)]);
+        assert!(balanced(&s));
     }
 
     #[test]
