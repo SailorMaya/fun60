@@ -23,7 +23,7 @@ pub enum CalState {
     /// Step 2: `done` of `total` keys are pressed all the way down.
     Pressed { done: Vec<u8>, total: usize, idle_finish_in: Option<u8> },
     /// Saved on the keyboard; `missing` are keys that weren't pressed.
-    Finished { done: usize, total: usize, missing: Vec<String> },
+    Finished { done: Vec<u8>, total: usize, missing: Vec<String> },
     /// Something went wrong; the keyboard was told to stop calibrating.
     Failed(String),
 }

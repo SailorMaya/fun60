@@ -154,6 +154,12 @@ impl Calibration {
             }
             CalState::Finished { done, total, missing } => {
                 self.end();
+                // The last key may have finished it: show the final count and keys.
+                self.paint(&done);
+                self.progress.set_visible(true);
+                self.progress.set_fraction(done.len() as f64 / total.max(1) as f64);
+                self.progress.set_text(Some(&format!("{} of {total} keys", done.len())));
+                let done = done.len();
                 if missing.is_empty() {
                     self.step.set_label("Calibration done");
                     self.text.set_label(&format!("All {total} keys are calibrated and saved on the keyboard."));
@@ -169,6 +175,7 @@ impl Calibration {
             }
             CalState::Failed(e) => {
                 self.end();
+                self.progress.set_visible(false);
                 self.step.set_label("Calibration stopped");
                 self.text.set_label(&e);
                 self.start.set_label("Try again");

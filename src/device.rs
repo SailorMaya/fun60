@@ -419,6 +419,10 @@ struct Calibrating {
     last_new: Instant,
     last_sent: Option<crate::calibrate::CalState>,
     _grab: crate::calibrate::Grab,
+    // Debug log (FUN60_CAL_LOG): positions already reported, and timing.
+    seen: std::collections::BTreeSet<u8>,
+    started: Instant,
+    last_log: Instant,
 }
 
 impl Worker {
@@ -463,6 +467,9 @@ impl Worker {
             last_new: now,
             last_sent: None,
             _grab: grab,
+            seen: Default::default(),
+            started: now,
+            last_log: now,
         });
         self.cal_send(CalState::Released { secs_left: RELEASED_FOR.as_secs() as u8 });
         Ok(())
@@ -498,6 +505,28 @@ impl Worker {
             vals.push(kb.get_calibration_progress(p).unwrap_or_default());
         }
         let c = self.cal.as_mut().unwrap();
+        if std::env::var_os("FUN60_CAL_LOG").is_some() {
+            let t = c.started.elapsed().as_secs_f32();
+            for (p, page) in vals.iter().enumerate() {
+                for (i, &v) in page.iter().enumerate() {
+                    let k = p * 32 + i;
+                    let known = k < 256 && c.real.contains(&(k as u8));
+                    if v >= PRESSED_AT && v != u16::MAX && k < 256 && c.seen.insert(k as u8) {
+                        let name = c.names.get(k).map(|s| s.as_str()).unwrap_or("");
+                        eprintln!("cal {t:6.1}s: position {k} ({}) reached {v}", if known { name } else { "NOT A KNOWN KEY" });
+                    }
+                }
+            }
+            if c.last_log.elapsed() >= Duration::from_secs(2) {
+                c.last_log = Instant::now();
+                let left: Vec<String> = c.real.iter().filter(|k| !c.done.contains(k)).map(|&k| {
+                    let v = vals.get(k as usize / 32).and_then(|p| p.get(k as usize % 32)).copied();
+                    format!("{}({k})={v:?}", c.names[k as usize])
+                }).collect();
+                let lens: Vec<usize> = vals.iter().map(|p| p.len()).collect();
+                eprintln!("cal {t:6.1}s: page lengths {lens:?}; not done: {}", left.join(" "));
+            }
+        }
         let before = c.done.len();
         c.done.extend(pressed(&c.real, &vals));
         if c.done.len() > before {
@@ -538,7 +567,7 @@ impl Worker {
             Some(e) => CalState::Failed(e),
             None => {
                 let missing = c.real.iter().filter(|k| !c.done.contains(k)).map(|&k| c.names[k as usize].clone()).collect();
-                let done = if c.released_until.is_some() { 0 } else { c.done.len() };
+                let done = if c.released_until.is_some() { Vec::new() } else { c.done.iter().copied().collect() };
                 CalState::Finished { done, total: c.real.len(), missing }
             }
         };
