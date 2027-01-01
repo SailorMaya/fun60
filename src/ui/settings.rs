@@ -1,10 +1,14 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
 
-use super::widgets::info_row;
 use super::{Ctx, Debounce};
-use crate::device::{Cmd, Options, Snapshot};
+use crate::device::{Cmd, Options, Sleep, Snapshot};
+
+/// Usual choices, in seconds; the keyboard's own value is added if it isn't one.
+const LIGHT: &[u16] = &[60, 120, 180, 300, 600, 900, 1200, 1800];
+const DEEP: &[u16] = &[300, 600, 900, 1200, 1680, 1800, 2700, 3600];
 
 #[derive(Clone)]
 pub struct Settings {
@@ -15,8 +19,45 @@ pub struct Settings {
     wasd: adw::SwitchRow,
     anti: adw::SwitchRow,
     rt_stab: adw::ComboRow,
-    sleep_24g: adw::ActionRow,
-    sleep_bt: adw::ActionRow,
+    /// 2.4 GHz light, 2.4 GHz deep, Bluetooth light, Bluetooth deep.
+    sleep_rows: Rc<[SleepRow; 4]>,
+}
+
+/// A drop-down of sleep times.
+struct SleepRow {
+    row: adw::ComboRow,
+    /// Seconds, in list order.
+    values: RefCell<Vec<u16>>,
+    base: &'static [u16],
+}
+
+impl SleepRow {
+    fn new(title: &str, base: &'static [u16]) -> Self {
+        let me = Self { row: adw::ComboRow::builder().title(title).build(), values: RefCell::default(), base };
+        me.set(base[0]);
+        me
+    }
+
+    fn set(&self, secs: u16) {
+        let mut v = self.base.to_vec();
+        if !v.contains(&secs) {
+            v.push(secs);
+            v.sort_unstable();
+        }
+        if *self.values.borrow() != v {
+            let labels: Vec<String> = v.iter().map(|&s| minutes(s)).collect();
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            *self.values.borrow_mut() = v.clone();
+            self.row.set_model(Some(&gtk::StringList::new(&refs)));
+        }
+        if let Some(i) = v.iter().position(|&x| x == secs) {
+            self.row.set_selected(i as u32);
+        }
+    }
+
+    fn get(&self) -> Option<u16> {
+        self.values.borrow().get(self.row.selected() as usize).copied()
+    }
 }
 
 impl Settings {
@@ -53,32 +94,64 @@ impl Settings {
 
         let sleep = adw::PreferencesGroup::builder()
             .title("Sleep")
-            .description("Only used on 2.4 GHz and Bluetooth. Changing these comes in a later version.")
+            .description("Only used on 2.4 GHz and Bluetooth. Light sleep turns the lights off; deep sleep also drops the connection.")
             .build();
-        let sleep_24g = info_row("2.4 GHz");
-        let sleep_bt = info_row("Bluetooth");
-        sleep.add(&sleep_24g);
-        sleep.add(&sleep_bt);
+        let sleep_rows = Rc::new([
+            SleepRow::new("2.4 GHz: light sleep after", LIGHT),
+            SleepRow::new("2.4 GHz: deep sleep after", DEEP),
+            SleepRow::new("Bluetooth: light sleep after", LIGHT),
+            SleepRow::new("Bluetooth: deep sleep after", DEEP),
+        ]);
+        for r in sleep_rows.iter() {
+            sleep.add(&r.row);
+        }
         page.add(&sleep);
 
-        let later = adw::PreferencesGroup::builder().title("Maintenance").build();
-        for (t, s) in [
-            ("Calibration", "Guided calibration comes in a later version"),
-            ("Factory reset", "Comes in a later version, with a backup first"),
-        ] {
-            let r = adw::ActionRow::builder().title(t).subtitle(s).build();
-            r.set_sensitive(false);
-            later.add(&r);
-        }
+        let maint = adw::PreferencesGroup::builder().title("Maintenance").build();
+        let cal = adw::ActionRow::builder()
+            .title("Calibration")
+            .subtitle("Guided calibration comes in a later version")
+            .build();
+        cal.set_sensitive(false);
+        maint.add(&cal);
+        let reset_btn = gtk::Button::builder().label("Factory reset…").valign(gtk::Align::Center).build();
+        reset_btn.add_css_class("pill");
+        reset_btn.add_css_class("destructive-action");
+        let reset = adw::ActionRow::builder()
+            .title("Factory reset")
+            .subtitle("Everything on the keyboard back to factory settings. A backup is saved first.")
+            .build();
+        reset.add_suffix(&reset_btn);
+        maint.add(&reset);
         let fw = adw::ActionRow::builder()
             .title("Firmware updates")
             .subtitle("Left out of this app on purpose")
             .build();
         fw.set_sensitive(false);
-        later.add(&fw);
-        page.add(&later);
+        maint.add(&fw);
+        page.add(&maint);
+        {
+            let ctx = ctx.clone();
+            reset_btn.connect_clicked(move |b| {
+                let dialog = adw::AlertDialog::builder()
+                    .heading("Factory reset the keyboard?")
+                    .body("All 4 profiles, the lighting, actuation points and key assignments go back to factory settings. A backup of the current settings is saved first, so you can bring them back with Restore on the Overview page.")
+                    .build();
+                dialog.add_responses(&[("cancel", "Cancel"), ("reset", "Factory reset")]);
+                dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
+                dialog.set_default_response(Some("cancel"));
+                dialog.set_close_response("cancel");
+                let ctx = ctx.clone();
+                dialog.connect_response(None, move |_, r| {
+                    if r == "reset" {
+                        ctx.send_always(Cmd::FactoryReset);
+                    }
+                });
+                dialog.present(Some(b));
+            });
+        }
 
-        let me = Self { page, ctx: ctx.clone(), debounce, os, wasd, anti, rt_stab, sleep_24g, sleep_bt };
+        let me = Self { page, ctx: ctx.clone(), debounce, os, wasd, anti, rt_stab, sleep_rows };
 
         let deb = Rc::new(Debounce::default());
         let c = ctx.clone();
@@ -106,6 +179,23 @@ impl Settings {
         me.anti.connect_active_notify(move |_| s());
         let s = send;
         me.rt_stab.connect_selected_notify(move |_| s());
+
+        for r in me.sleep_rows.iter() {
+            let m = me.clone();
+            r.row.connect_selected_notify(move |_| {
+                if m.ctx.syncing() {
+                    return;
+                }
+                let v: Vec<Option<u16>> = m.sleep_rows.iter().map(SleepRow::get).collect();
+                if let [Some(idle_24g), Some(deep_24g), Some(idle_bt), Some(deep_bt)] = v[..] {
+                    let new = Sleep { idle_bt, idle_24g, deep_bt, deep_24g };
+                    // Rebuilding a list also fires this; only send real changes.
+                    if m.ctx.snap.borrow().as_ref().and_then(|s| s.sleep) != Some(new) {
+                        m.ctx.send(Cmd::SetSleep(new));
+                    }
+                }
+            });
+        }
         me
     }
 
@@ -134,10 +224,13 @@ impl Settings {
             self.anti.set_active(o.anti_mistouch);
             self.rt_stab.set_selected(o.rt_stability as u32);
         }
-        let fmt = |idle: u16, deep: u16| format!("Light sleep after {}, deep sleep after {}", minutes(idle), minutes(deep));
-        if let Some(sl) = &s.sleep {
-            self.sleep_24g.set_subtitle(&fmt(sl.idle_24g, sl.deep_24g));
-            self.sleep_bt.set_subtitle(&fmt(sl.idle_bt, sl.deep_bt));
+        for r in self.sleep_rows.iter() {
+            r.row.set_sensitive(s.sleep.is_some());
+        }
+        if let Some(sl) = s.sleep {
+            for (r, v) in self.sleep_rows.iter().zip([sl.idle_24g, sl.deep_24g, sl.idle_bt, sl.deep_bt]) {
+                r.set(v);
+            }
         }
     }
 }

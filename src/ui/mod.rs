@@ -289,6 +289,7 @@ impl Ui {
     /// FUN60_SELFTEST=all   write every setting back unchanged
     /// FUN60_SELFTEST=base  only Esc on the base layer
     /// FUN60_SELFTEST=fn    only Esc on the Fn layer
+    /// FUN60_SELFTEST=sleep only the sleep timers
     /// FUN60_SELFTEST=plan  no writes: restore plans for the current state and every backup
     /// Anything else does nothing.
     fn self_test(&self, s: &Snapshot) {
@@ -306,6 +307,12 @@ impl Ui {
         };
         match mode.as_str() {
             "base" => esc(KeyLayer::Base),
+            "sleep" => {
+                if let Some(sl) = s.sleep {
+                    eprintln!("self-test: sleep = {sl:?}");
+                    self.ctx.send_always(Cmd::SetSleep(sl));
+                }
+            }
             "fn" => esc(KeyLayer::Fn),
             "plan" => {
                 eprintln!("self-test: plan for the current state");
@@ -346,7 +353,7 @@ impl Ui {
                     self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
                 }
             }
-            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, plan)"),
+            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, plan)"),
         }
     }
 }
