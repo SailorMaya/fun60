@@ -17,7 +17,7 @@ pinned to a tested commit in `Cargo.toml`. No background server is needed.
 | Snap-Tap | pair keys so only the last pressed of the two counts |
 | Keymap | base and Fn layer, any key, media or firmware action; any key can be Fn (and the Fn key something else); back to default |
 | Macros | record keys or type text, 50 slots, put a macro on a key |
-| Settings | debounce, Windows/macOS mode, WASD swap, anti-mistouch, RT stability, sleep timers, factory reset, updates |
+| Settings | debounce, Windows/macOS mode, WASD swap, anti-mistouch, RT stability, sleep timers, factory reset, updates; interface size (80–200%) |
 
 Every write is read back from the keyboard; the app says when a value didn't stick.
 After a key change the whole key table is compared, so a change to any other key shows up.

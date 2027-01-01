@@ -138,6 +138,13 @@ pub fn update_command() -> String {
 pub struct Settings {
     #[serde(default = "yes")]
     pub check_updates: bool,
+    /// Interface size in percent (text and everything sized by it).
+    #[serde(default = "hundred")]
+    pub ui_scale: u32,
+}
+
+fn hundred() -> u32 {
+    100
 }
 
 fn yes() -> bool {
@@ -146,7 +153,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { check_updates: true }
+        Self { check_updates: true, ui_scale: 100 }
     }
 }
 

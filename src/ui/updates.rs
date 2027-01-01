@@ -55,7 +55,7 @@ impl Updates {
         me.check_btn.connect_clicked(move |_| m.check(true));
         let m = me.clone();
         me.auto.connect_active_notify(move |r| {
-            let s = Settings { check_updates: r.is_active() };
+            let s = Settings { check_updates: r.is_active(), ..Settings::load() };
             if let Err(e) = s.save() {
                 m.ctx.toast(&format!("Couldn't save the setting: {e:#}"));
             }

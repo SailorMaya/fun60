@@ -1,6 +1,7 @@
 //! Main window: sidebar, pages, and the bridge to the device thread.
 
 mod actuation;
+pub mod appearance;
 mod calibration;
 mod colors;
 mod keymap;
@@ -62,6 +63,7 @@ const PAGES: [(&str, &str, &str); 8] = [
 ];
 
 pub fn build(app: &adw::Application) {
+    appearance::apply(crate::update::Settings::load().ui_scale);
     let (ev_tx, ev_rx) = async_channel::unbounded::<Event>();
     let tx = crate::device::spawn(ev_tx);
 
@@ -147,6 +149,7 @@ pub fn build(app: &adw::Application) {
     content_tv.add_top_bar(&banner);
     let updates = updates::Updates::new(ctx.clone());
     content_tv.add_top_bar(&updates.banner);
+    settings.page.add(&appearance::group(ctx.clone()));
     settings.page.add(&updates.group);
     content_tv.set_content(Some(&toasts));
     let content = adw::NavigationPage::new(&content_tv, "Overview");

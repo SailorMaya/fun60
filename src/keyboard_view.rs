@@ -12,6 +12,11 @@ use crate::layout::{self, PlacedKey, ROW_UNITS};
 
 const GAP: f64 = 6.0;
 const ROW_H: f64 = 52.0;
+
+/// Row height at the chosen interface size.
+fn row_h() -> f64 {
+    ROW_H * crate::ui::appearance::factor()
+}
 const PINK: (f64, f64, f64) = (0.933, 0.757, 0.922);
 
 #[derive(Default)]
@@ -39,7 +44,17 @@ pub struct KeyboardView {
 impl KeyboardView {
     pub fn new(multi: bool) -> Self {
         let area = gtk::DrawingArea::new();
-        area.set_content_height((ROW_H * 5.0 + GAP * 4.0) as i32);
+        area.set_content_height((row_h() * 5.0 + GAP * 4.0) as i32);
+        // Follow the interface size (Settings → App).
+        if let Some(s) = gtk::Settings::default() {
+            let a = area.downgrade();
+            s.connect_gtk_xft_dpi_notify(move |_| {
+                if let Some(a) = a.upgrade() {
+                    a.set_content_height((row_h() * 5.0 + GAP * 4.0) as i32);
+                    a.queue_draw();
+                }
+            });
+        }
         area.set_content_width(640);
         area.set_hexpand(true);
         area.set_cursor_from_name(Some("pointer"));
@@ -205,8 +220,8 @@ impl KeyboardView {
 fn geometry(w: f64, k: &PlacedKey) -> (f64, f64, f64, f64) {
     let u = w / ROW_UNITS;
     let x = k.x * u + GAP / 2.0;
-    let y = k.row as f64 * (ROW_H + GAP);
-    (x, y, k.def.width * u - GAP, ROW_H)
+    let y = k.row as f64 * (row_h() + GAP);
+    (x, y, k.def.width * u - GAP, row_h())
 }
 
 fn hit(st: &State, w: f64, x: f64, y: f64) -> Option<usize> {
@@ -227,8 +242,9 @@ fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 }
 
 fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
-    let font = pango::FontDescription::from_string("Sans Bold 9.5");
-    let small = pango::FontDescription::from_string("Sans Bold 7.5");
+    let f = crate::ui::appearance::factor();
+    let font = pango::FontDescription::from_string(&format!("Sans Bold {:.1}", 9.5 * f));
+    let small = pango::FontDescription::from_string(&format!("Sans Bold {:.1}", 7.5 * f));
     for (i, k) in st.keys.iter().enumerate() {
         let (x, y, kw, kh) = geometry(w, k);
         let configurable = k.pos.is_some();
