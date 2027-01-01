@@ -209,6 +209,8 @@ pub fn build(app: &adw::Application) {
     {
         let ctx = ctx.clone();
         let actuation = actuation.clone();
+        let a = actuation.clone();
+        window.connect_is_active_notify(move |w| a.window_active(w.is_active()));
         window.connect_close_request(move |_| {
             actuation.stop_live();
             ctx.send_always(Cmd::Depth(false));

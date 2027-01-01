@@ -1,8 +1,9 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use gtk::glib;
 
 use super::widgets::{keyboard_card, scale_row, toggle_group};
 use super::{Ctx, Debounce};
@@ -54,6 +55,9 @@ pub struct Actuation {
     live_row: adw::ActionRow,
     /// Suppresses the per-key handlers while they are moved to match a new selection.
     moving_own: Rc<Cell<bool>>,
+    /// Key travel: last reading per key (when, mm), to settle keys whose last report got lost.
+    travel: Rc<RefCell<HashMap<u8, (std::time::Instant, f32)>>>,
+    settle: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
 impl Actuation {
@@ -82,7 +86,7 @@ impl Actuation {
         let lg = adw::PreferencesGroup::builder().title("Live key travel").build();
         let live = adw::SwitchRow::builder()
             .title("Show key travel")
-            .subtitle("Keys fill up as you press them. The dashed line is where each key types.")
+            .subtitle("Keys fill up as you press them. The dashed line is where each key types. While this is on and the window is in front, this keyboard doesn't type.")
             .build();
         let live_row = adw::ActionRow::builder().title("Press a key").build();
         live_row.add_css_class("property");
@@ -159,6 +163,8 @@ impl Actuation {
             live,
             live_row,
             moving_own: Rc::new(Cell::new(false)),
+            travel: Rc::default(),
+            settle: Rc::default(),
         };
         me.wire();
         #[cfg(debug_assertions)]
@@ -250,10 +256,23 @@ impl Actuation {
         let me = self.clone();
         self.live.connect_active_notify(move |r| {
             me.ctx.send_always(Cmd::Depth(r.is_active()));
+            let front = r.root().and_downcast::<gtk::Window>().is_some_and(|w| w.is_active());
+            me.ctx.send_always(Cmd::GrabKeys(r.is_active() && front));
             me.live_row.set_visible(r.is_active());
             me.live_row.set_title("Press a key");
             me.live_row.set_subtitle("");
-            if !r.is_active() {
+            me.travel.borrow_mut().clear();
+            if let Some(id) = me.settle.borrow_mut().take() {
+                id.remove();
+            }
+            if r.is_active() {
+                let m = me.clone();
+                let id = glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                    m.settle_keys();
+                    glib::ControlFlow::Continue
+                });
+                *me.settle.borrow_mut() = Some(id);
+            } else {
                 me.view.clear_depth();
             }
             me.refresh_view();
@@ -389,11 +408,50 @@ impl Actuation {
             return;
         }
         self.view.set_depth(pos, mm as f64 / TRAVEL_MM);
+        if mm > 0.0 {
+            self.travel.borrow_mut().insert(pos, (std::time::Instant::now(), mm));
+        } else {
+            self.travel.borrow_mut().remove(&pos);
+        }
         let snap = self.ctx.snap.borrow();
         let name = snap.as_ref().and_then(|s| s.key_names.get(pos as usize).cloned()).unwrap_or_default();
         if mm > 0.02 {
             self.live_row.set_title(&name);
             self.live_row.set_subtitle(&format!("{mm:.2} mm down (matrix position {pos})"));
+        }
+    }
+
+    /// The window came to the front or went to the back: the keyboard only stops
+    /// typing while key travel is shown in the front window.
+    pub fn window_active(&self, front: bool) {
+        if self.live.is_active() {
+            self.ctx.send_always(Cmd::GrabKeys(front));
+        }
+    }
+
+    /// The keyboard stops reporting once a key is back in its top dead zone, and
+    /// doesn't always send the final 0. A key that rests short of its actuation
+    /// point for 0.3 s without a report is taken as let go, and so is any key that
+    /// doesn't type. (Typing keys past it are reset by their key-up event instead:
+    /// a held key sends no reports either.)
+    fn settle_keys(&self) {
+        let snap = self.ctx.snap.borrow();
+        let Some(s) = snap.as_ref() else { return };
+        let Some(t) = s.triggers.as_ref() else { return };
+        let factor = s.precision_factor as f32;
+        let mut done = Vec::new();
+        for (&pos, &(when, mm)) in self.travel.borrow().iter() {
+            let act = t.press.get(pos as usize).map_or(0.3, |&p| p as f32 / factor);
+            // Keys that don't type (Fn, macros, Disabled) send no key-up: time them out too.
+            let types = s.keymap.as_ref().and_then(|k| k.base.get(pos as usize)).is_some_and(|k| k.raw[0] == 0 && k.raw[1..].iter().any(|&c| c != 0));
+            if (mm < act || !types) && when.elapsed() >= std::time::Duration::from_millis(300) {
+                done.push(pos);
+            }
+        }
+        drop(snap);
+        for pos in done {
+            self.travel.borrow_mut().remove(&pos);
+            self.view.set_depth(pos, 0.0);
         }
     }
 

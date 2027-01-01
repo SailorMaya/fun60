@@ -43,6 +43,8 @@ pub enum Cmd {
     /// Change one thing for some keys, on top of what the keyboard has then.
     EditKeys(Vec<u8>, KeyEdit),
     Depth(bool),
+    /// Hold the keyboard's input devices so presses don't type (key travel view).
+    GrabKeys(bool),
     Backup,
     /// Start calibrating (step 1: all keys released).
     CalibrateStart,
@@ -407,6 +409,10 @@ struct Worker {
     depth: bool,
     backed_up: bool,
     cal: Option<Calibrating>,
+    /// The keyboard's input devices while key travel is shown.
+    keys: Option<crate::calibrate::KeyDevices>,
+    /// FUN60_DEPTH_LOG: start time of the travel log.
+    depth_log: Option<Instant>,
 }
 
 /// A calibration in progress.
@@ -418,7 +424,7 @@ struct Calibrating {
     done: std::collections::BTreeSet<u8>,
     last_new: Instant,
     last_sent: Option<crate::calibrate::CalState>,
-    _grab: crate::calibrate::Grab,
+    _grab: crate::calibrate::KeyDevices,
     // Debug log (FUN60_CAL_LOG): positions already reported, and timing.
     seen: std::collections::BTreeSet<u8>,
     started: Instant,
@@ -427,7 +433,7 @@ struct Calibrating {
 
 impl Worker {
     fn new(events: async_channel::Sender<Event>) -> Self {
-        Self { events, kb: None, snap: None, rates: Vec::new(), depth: false, backed_up: false, cal: None }
+        Self { events, kb: None, snap: None, rates: Vec::new(), depth: false, backed_up: false, cal: None, keys: None, depth_log: None }
     }
 
     fn cal_send(&mut self, st: crate::calibrate::CalState) {
@@ -453,9 +459,9 @@ impl Worker {
             return Err(anyhow!("the key layout of this keyboard is unknown, so calibration can't follow the keys"));
         }
         let info = kb.transport().device_info().clone();
-        let (grab, held, found) = Grab::take(info.vid, info.pid);
-        if held < found {
-            eprintln!("fun60: calibration: grabbed {held} of {found} input devices");
+        let (mut grab, held, found) = KeyDevices::open(info.vid, info.pid);
+        if held < found || !grab.grab(true) {
+            eprintln!("fun60: calibration: couldn't grab all of the keyboard's {found} input devices");
         }
         kb.calibrate_min(true).context("starting calibration")?;
         let now = Instant::now();
@@ -661,6 +667,7 @@ impl Worker {
             drop(c);
             self.send(Event::Calibration(crate::calibrate::CalState::Failed("The keyboard went away during calibration. Plug it back in and calibrate again.".into())));
         }
+        self.keys = None;
         self.kb = None;
         self.snap = None;
         self.depth = false;
@@ -960,6 +967,9 @@ impl Worker {
                 if on && !self.depth {
                     self.kb()?.start_magnetism_report()?;
                     self.depth = true;
+                    // Key releases tell when a key is back up: its last travel report can get lost.
+                    let info = self.kb()?.transport().device_info().clone();
+                    self.keys = Some(crate::calibrate::KeyDevices::open(info.vid, info.pid).0);
                 } else if !on {
                     self.stop_depth();
                 }
@@ -967,6 +977,14 @@ impl Worker {
             }
             Cmd::Ping => {
                 self.send(Event::Idle);
+                Ok(())
+            }
+            Cmd::GrabKeys(on) => {
+                if let Some(k) = self.keys.as_mut() {
+                    if !k.grab(on) {
+                        eprintln!("fun60: key travel: couldn't grab all of the keyboard's input devices");
+                    }
+                }
                 Ok(())
             }
             Cmd::CalibrateStart => {
@@ -1234,6 +1252,7 @@ impl Worker {
     }
 
     fn stop_depth(&mut self) {
+        self.keys = None;
         if self.depth {
             self.depth = false;
             if let Some(kb) = self.kb.as_ref() {
@@ -1247,11 +1266,40 @@ impl Worker {
         let factor = self.snap.as_ref().map_or(100.0, |s| s.precision_factor);
         // Read everything that is waiting, for up to ~15 ms.
         let start = Instant::now();
+        let log = std::env::var_os("FUN60_DEPTH_LOG").is_some();
+        if log && self.depth_log.is_none() {
+            self.depth_log = Some(start);
+        }
+        let mut n = 0;
         while start.elapsed() < Duration::from_millis(15) {
             match kb.read_key_depth(5, factor) {
-                Ok(Some(ev)) => self.send(Event::Depth { pos: ev.key_index, mm: ev.depth_mm }),
+                Ok(Some(ev)) => {
+                    n += 1;
+                    if let (true, Some(t0)) = (log, self.depth_log) {
+                        eprintln!("depth {:8.3} pos {:3} raw {:4}", t0.elapsed().as_secs_f64(), ev.key_index, ev.depth_raw);
+                    }
+                    let _ = self.events.send_blocking(Event::Depth { pos: ev.key_index, mm: ev.depth_mm });
+                }
                 Ok(None) => break,
                 Err(_) => break,
+            }
+        }
+        if log && n > 0 && start.elapsed() >= Duration::from_millis(15) {
+            eprintln!("depth: still reading after 15 ms ({n} reports)");
+        }
+        let released = self.keys.as_mut().map(|k| k.releases()).unwrap_or_default();
+        if !released.is_empty() {
+            let slots = |l: Option<&Vec<KeySlot>>| l.map(|v| v.iter().map(|s| s.raw).collect::<Vec<_>>()).unwrap_or_default();
+            let km = self.snap.as_ref().and_then(|s| s.keymap.as_ref());
+            let (base, fnl) = (slots(km.map(|k| &k.base)), slots(km.and_then(|k| k.fn_layer.as_ref())));
+            for code in released {
+                let Some(hid) = crate::macros::evdev_to_hid(code as u32) else { continue };
+                for pos in crate::calibrate::positions_sending(&base, &fnl, hid) {
+                    if log {
+                        eprintln!("depth: key up (evdev {code}) -> pos {pos} back to 0");
+                    }
+                    self.send(Event::Depth { pos, mm: 0.0 });
+                }
             }
         }
     }

@@ -28,40 +28,91 @@ pub enum CalState {
     Failed(String),
 }
 
-/// Exclusive hold on the keyboard's input devices; let go when dropped.
-pub struct Grab {
-    _held: Vec<File>,
+/// The keyboard's input devices (/dev/input/event*), opened to read key releases
+/// and, when grabbed, to keep its presses from reaching the desktop. Closing them
+/// (dropping this) lets go.
+pub struct KeyDevices {
+    files: Vec<File>,
+    grabbed: bool,
 }
 
-impl Grab {
-    /// Grab every /dev/input/event* node of the USB device vid:pid. Nodes that
-    /// can't be opened are skipped; the result says how many are held.
-    pub fn take(vid: u16, pid: u16) -> (Self, usize, usize) {
-        // EVIOCGRAB = _IOW('E', 0x90, int)
-        const EVIOCGRAB: libc::c_ulong = 0x4004_4590;
+// EVIOCGRAB = _IOW('E', 0x90, int)
+const EVIOCGRAB: libc::c_ulong = 0x4004_4590;
+
+impl KeyDevices {
+    /// Open every event node of the USB device vid:pid; the count says how many
+    /// of the ones found could be opened.
+    pub fn open(vid: u16, pid: u16) -> (Self, usize, usize) {
+        use std::os::unix::fs::OpenOptionsExt;
         let want = (format!("{vid:04x}"), format!("{pid:04x}"));
-        let mut held = Vec::new();
+        let mut files = Vec::new();
         let mut found = 0;
-        let Ok(dir) = std::fs::read_dir("/sys/class/input") else { return (Self { _held: held }, 0, 0) };
-        for e in dir.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if !name.starts_with("event") {
-                continue;
-            }
-            let id = |f: &str| std::fs::read_to_string(e.path().join("device/id").join(f)).unwrap_or_default().trim().to_lowercase();
-            if (id("vendor"), id("product")) != want {
-                continue;
-            }
-            found += 1;
-            let Ok(f) = File::open(format!("/dev/input/{name}")) else { continue };
-            // SAFETY: EVIOCGRAB takes an int argument by value on an open evdev fd.
-            if unsafe { libc::ioctl(f.as_raw_fd(), EVIOCGRAB as _, 1 as libc::c_int) } == 0 {
-                held.push(f);
+        if let Ok(dir) = std::fs::read_dir("/sys/class/input") {
+            for e in dir.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if !name.starts_with("event") {
+                    continue;
+                }
+                let id = |f: &str| std::fs::read_to_string(e.path().join("device/id").join(f)).unwrap_or_default().trim().to_lowercase();
+                if (id("vendor"), id("product")) != want {
+                    continue;
+                }
+                found += 1;
+                if let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(format!("/dev/input/{name}")) {
+                    files.push(f);
+                }
             }
         }
-        let n = held.len();
-        (Self { _held: held }, n, found)
+        let n = files.len();
+        (Self { files, grabbed: false }, n, found)
     }
+
+    /// Take or give back exclusive use; true if every device followed.
+    pub fn grab(&mut self, on: bool) -> bool {
+        if self.grabbed == on {
+            return true;
+        }
+        self.grabbed = on;
+        let mut ok = true;
+        for f in &self.files {
+            // SAFETY: EVIOCGRAB takes an int argument by value on an open evdev fd.
+            ok &= unsafe { libc::ioctl(f.as_raw_fd(), EVIOCGRAB as _, on as libc::c_int) } == 0;
+        }
+        ok
+    }
+
+    /// Key codes (evdev) released since the last call.
+    pub fn releases(&mut self) -> Vec<u16> {
+        use std::io::Read;
+        const SIZE: usize = std::mem::size_of::<libc::input_event>();
+        let mut out = Vec::new();
+        let mut buf = [0u8; SIZE * 64];
+        for mut f in &self.files {
+            while let Ok(n) = f.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                for ev in buf[..n].chunks_exact(SIZE) {
+                    // SAFETY: the kernel writes whole input_event structs.
+                    let ev: libc::input_event = unsafe { std::ptr::read_unaligned(ev.as_ptr().cast()) };
+                    if ev.type_ == 1 && ev.value == 0 {
+                        out.push(ev.code);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Matrix positions whose key sends HID usage `hid` on the base or Fn layer.
+pub fn positions_sending(base: &[[u8; 4]], fn_layer: &[[u8; 4]], hid: u8) -> Vec<u8> {
+    let sends = |r: &[u8; 4]| r[0] == 0 && hid != 0 && r[1..].contains(&hid);
+    (0..base.len().max(fn_layer.len()))
+        .filter(|&i| base.get(i).is_some_and(sends) || fn_layer.get(i).is_some_and(sends))
+        .filter(|&i| i < 256)
+        .map(|i| i as u8)
+        .collect()
 }
 
 /// Matrix positions that have a real (magnetic) key.
@@ -88,6 +139,16 @@ pub fn pressed(real: &[u8], pages: &[Vec<u16>]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_finds_the_key() {
+        let base = [[0, 0, 0x29, 0], [10, 1, 0, 0], [0, 0xE0, 0x06, 0]];
+        let fnl = [[0, 0, 0x35, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
+        assert_eq!(positions_sending(&base, &fnl, 0x29), vec![0]);
+        assert_eq!(positions_sending(&base, &fnl, 0x35), vec![0]);
+        assert_eq!(positions_sending(&base, &fnl, 0x06), vec![2]);
+        assert_eq!(positions_sending(&base, &fnl, 0x01), Vec::<u8>::new());
+    }
 
     #[test]
     fn counts_only_named_analog_keys() {
