@@ -1,8 +1,8 @@
 //! Update check against the GitHub releases of the app's repository.
 //!
-//! The repository is private, so the check goes through the GitHub CLI (`gh`, which
-//! has the user's login) and falls back to the public API with curl. Nothing else is
-//! sent: just a request for the latest release of the repository.
+//! A plain request to the public GitHub API with curl, falling back to the GitHub CLI
+//! (`gh`) if that fails (for example when the anonymous rate limit is hit). Nothing
+//! else is sent: just a request for the latest release of the repository.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -85,29 +85,23 @@ fn run(cmd: &mut Command) -> Result<Vec<u8>> {
 /// The latest published release. Blocking: call it off the UI thread.
 pub fn latest() -> Result<Release> {
     let path = format!("repos/{REPO}/releases/latest");
-    let gh = run(Command::new("timeout").args(["20", "gh", "api", &path]));
-    match gh {
+    let url = format!("https://api.github.com/{path}");
+    let curl = run(Command::new("curl").args([
+        "-fsSL",
+        "--max-time",
+        "15",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-A",
+        "fun60-update-check",
+        &url,
+    ]));
+    match curl {
         Ok(json) => parse_release(&json),
-        Err(gh_err) => {
-            let url = format!("https://api.github.com/{path}");
-            let curl = run(Command::new("curl").args([
-                "-fsSL",
-                "--max-time",
-                "15",
-                "-H",
-                "Accept: application/vnd.github+json",
-                "-A",
-                "fun60-update-check",
-                &url,
-            ]));
-            match curl {
-                Ok(json) => parse_release(&json),
-                Err(_) if gh_err.to_string().contains("No such file") => {
-                    Err(anyhow!("the repository is private and the GitHub CLI (gh) isn't installed"))
-                }
-                Err(_) => Err(anyhow!("GitHub couldn't be reached through gh ({gh_err}) or directly")),
-            }
-        }
+        Err(curl_err) => match run(Command::new("timeout").args(["20", "gh", "api", &path])) {
+            Ok(json) => parse_release(&json),
+            Err(_) => Err(anyhow!("GitHub couldn't be reached ({curl_err})")),
+        },
     }
 }
 

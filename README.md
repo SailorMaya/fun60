@@ -1,12 +1,12 @@
-# FUN60
+# fun60
 
-A GTK 4 / libadwaita settings app for the MonsGeek FUN60 (Ultra) magnetic keyboard on Linux.
+<img src="assets/banner.png" alt="fun60">
 
-It talks to the keyboard through the libraries of
-[monsgeek-akko-linux](https://github.com/echtzeit-solutions/monsgeek-akko-linux) (GPL-3.0),
-pinned to a tested commit in `Cargo.toml`. No background server is needed.
+A settings app for the **MonsGeek FUN60 (Ultra)** magnetic keyboard on Linux. The official driver is a web app that needs WebHID, which Firefox doesn't have, and MonsGeek doesn't support Linux. fun60 is a native GTK 4 / libadwaita app for the same settings: lighting, per-key colors, actuation and Rapid Trigger, Snap-Tap, the keymap and macros.
 
-## Status
+It talks to the keyboard through the libraries of [monsgeek-akko-linux](https://github.com/echtzeit-solutions/monsgeek-akko-linux), pinned to a tested commit. No background service is needed.
+
+## What it does
 
 | Page | What it does |
 |---|---|
@@ -17,52 +17,73 @@ pinned to a tested commit in `Cargo.toml`. No background server is needed.
 | Snap-Tap | pair keys so only the last pressed of the two counts |
 | Keymap | base and Fn layer, any key, media or firmware action; any key can be Fn (and the Fn key something else); back to default |
 | Macros | record keys or type text, 8 macros, put a macro on a key |
-| Settings | debounce, Windows/macOS mode, WASD swap, anti-mistouch, RT stability, sleep timers, factory reset, updates; interface size (80–200%) |
+| Settings | debounce, Windows/macOS mode, WASD swap, anti-mistouch, RT stability, sleep timers, calibration, factory reset, updates, interface size (80–200 %) |
 
-Every write is read back from the keyboard; the app says when a value didn't stick.
-After a key change the whole key table is compared, so a change to any other key shows up.
-At least one key always stays Fn: a change that would leave none is refused, so the Fn layer
-(profiles, Bluetooth, lighting keys) can't be lost. Restore keeps that rule too.
+- **Every write is read back** from the keyboard, and the app tells you when a value didn't stick. After a key change the whole key table is compared, so a change to any other key shows up too.
+- **The Fn key can't be lost:** at least one key always stays Fn. A change that would leave none is refused, so the Fn layer (profiles, Bluetooth, lighting keys) stays reachable. Restore keeps that rule too.
+- **Backups:** once a day, or with "Back up now", to `~/.local/share/fun60/backups/`. They include the key tables, the 5 color slots and the 8 macros. Restore compares a backup with the keyboard, lists every difference and writes only those. A factory reset makes a backup first.
+- **Calibration:** Settings → Calibrate… walks you through pressing every key all the way down. The keys don't type while it runs.
+- **Updates:** at start the app checks this repository's latest release and shows a banner when there's a newer one. "Update now" runs `git pull --ff-only` and `./install.sh` in the folder the app was built from; restart the app afterwards. You can switch the check off on the Settings page.
 
-Backups (automatic once a day, or "Back up now") go to `~/.local/share/fun60/backups/`
-and include the key tables, the 5 color slots and the 8 macros. Restore compares a
-backup with the keyboard, lists every difference and writes only those. A factory
-reset makes a backup first.
+Not in the app: Dynamic Keystroke (DKS), and firmware updates (left out on purpose).
 
-Not in the app (yet): calibration, Dynamic Keystroke.
-Firmware updates are left out on purpose.
+## Requirements
 
-## Updates
+- A MonsGeek FUN60 or FUN60 Ultra, over the USB cable. Tested on a FUN60 Ultra with firmware v306.
+- Rust (cargo), GTK 4, libadwaita, hidapi, protobuf (`protoc`), alsa-lib, PipeWire and clang to build
 
-At start (switch it off on the Settings page) the app asks GitHub for the latest release
-of this repository and shows a banner when it is newer than the running version. As the
-repository is private the request goes through the GitHub CLI (`gh`, logged in), with a
-plain request as fallback. "Update now" runs `git pull --ff-only` and `./install.sh` in
-the folder the app was built from; restart the app afterwards.
+Arch:
 
-Releasing: bump `version` in `Cargo.toml`, commit, then
-`gh release create vX.Y.Z --notes "..."`.
+```sh
+sudo pacman -S rust gtk4 libadwaita hidapi protobuf alsa-lib pipewire clang
+```
 
-## Build
+Your user also needs access to the keyboard's hidraw devices (vendor ID 3151). A udev rule like this one in `/etc/udev/rules.d/70-monsgeek.rules` gives it to the logged-in user:
 
-    cargo build --release
-    ./target/release/fun60
+```
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", TAG+="uaccess"
+```
 
-Or `./install.sh` to install `fun60` and a menu entry into ~/.local.
+Then run `sudo udevadm control --reload && sudo udevadm trigger` and plug the keyboard in again.
 
-Needs gtk4, libadwaita, hidapi, protobuf (protoc), alsa-lib, pipewire and clang to build,
-plus a udev rule that gives your user access to the keyboard's hidraw devices
-(VID 3151), for example:
+## Install
 
-    SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", TAG+="uaccess"
+```sh
+git clone https://github.com/SailorMaya/fun60.git
+cd fun60
+./install.sh
+```
 
-Close `iot_driver tui` / `iot_driver serve` while the app runs: two programs
-talking to the keyboard at once get in each other's way.
+This builds the app and installs `~/.local/bin/fun60` and a menu entry. The first build takes a few minutes. To try it without installing:
 
-`FUN60_PAGE=actuation fun60` opens on a given page. Debug builds also have
-`FUN60_DEBUG=1` (print events) and `FUN60_SELFTEST=<mode>` checks that write
-values the keyboard already has (see `self_test` in `src/ui/mod.rs`).
+```sh
+cargo run --release
+```
+
+## Troubleshooting
+
+- **"Not connected" at the bottom of the sidebar:** check the udev rule above, and that `lsusb` shows `3151:5030` (or another `3151:` ID).
+- **Values jump or writes fail:** close `iot_driver tui` / `iot_driver serve` and the web driver while the app runs. Two programs talking to the keyboard at once get in each other's way.
+- **Open on a given page:** `FUN60_PAGE=actuation fun60` (overview, lighting, colors, actuation, snaptap, keymap, macros, settings).
+- **Debugging:** debug builds (`cargo run`) also have `FUN60_DEBUG=1`, which prints events, and `FUN60_SELFTEST=<mode>`, checks that write only values the keyboard already has (see `self_test` in `src/ui/mod.rs`).
+
+## Keyboard quirks
+
+Things found on the FUN60 Ultra (firmware v306) that the app works around:
+
+- The device database has the wrong matrix positions for the bottom-right keys. The measured ones are RAlt 59, Fn 65, Menu 71, RCtrl 77.
+- The firmware keeps only 16 macro slots, and reading slot N returns slot N/2. So the app uses only the even slots 0–14, as Macro 1–8.
+- Setting the key mode for all keys at once is ignored, so "all keys" Rapid Trigger goes key by key.
+
+## Releasing
+
+Bump `version` in `Cargo.toml`, commit and push, then `gh release create vX.Y.Z --notes "..."`.
+
+## Credits
+
+- The keyboard protocol comes from [monsgeek-akko-linux](https://github.com/echtzeit-solutions/monsgeek-akko-linux) by echtzeit-solutions.
+- Made by [SailorMaya](https://github.com/SailorMaya) together with [Claude](https://claude.com/claude-code) (Anthropic), which wrote much of the code.
 
 ## License
 
-GPL-3.0-or-later, as the driver libraries it links.
+[GPL-3.0-or-later](LICENSE), like the driver libraries it links.
