@@ -12,6 +12,10 @@
   --card-bg-color: #1e1e1e;
   --popover-bg-color: #1e1e1e;
   --dialog-bg-color: #1e1e1e;
+  /* Red, not pink, for things that delete or reset. */
+  --destructive-bg-color: #5c2330;
+  --destructive-fg-color: #ffd6dc;
+  --destructive-color: #ff8fa3;
 }
 
 .navigation-sidebar > row {
@@ -54,3 +58,7 @@ button.action-chip.suggested-action {
   background: #EEC1EB;
   color: #121212;
 }
+
+button.destructive-action { background: #5c2330; color: #ffd6dc; }
+button.destructive-action:hover { background: #6e2a3a; }
+button.destructive-action:disabled { background: alpha(#5c2330, 0.4); color: alpha(#ffd6dc, 0.5); }

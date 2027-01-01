@@ -3,6 +3,7 @@
 mod device;
 mod keyboard_view;
 mod layout;
+mod macros;
 mod restore;
 mod ui;
 

@@ -3,6 +3,7 @@
 mod actuation;
 mod colors;
 mod keymap;
+mod macros;
 mod snaptap;
 mod lighting;
 mod overview;
@@ -47,13 +48,14 @@ impl Ctx {
     }
 }
 
-const PAGES: [(&str, &str, &str); 7] = [
+const PAGES: [(&str, &str, &str); 8] = [
     ("overview", "Overview", "go-home-symbolic"),
     ("lighting", "Lighting", "display-brightness-symbolic"),
     ("colors", "Key colors", "applications-graphics-symbolic"),
     ("actuation", "Actuation", "go-down-symbolic"),
     ("snaptap", "Snap-Tap", "input-gaming-symbolic"),
     ("keymap", "Keymap", "input-keyboard-symbolic"),
+    ("macros", "Macros", "media-playlist-repeat-symbolic"),
     ("settings", "Settings", "emblem-system-symbolic"),
 ];
 
@@ -70,6 +72,7 @@ pub fn build(app: &adw::Application) {
     let settings = settings::Settings::new(ctx.clone());
     let keymap = keymap::Keymap::new(ctx.clone());
     let colors = colors::Colors::new(ctx.clone());
+    let macros = macros::Macros::new(ctx.clone());
     let snaptap = snaptap::SnapTap::new(ctx.clone());
 
     let pages = gtk::Stack::new();
@@ -80,6 +83,7 @@ pub fn build(app: &adw::Application) {
     pages.add_named(&actuation.page, Some("actuation"));
     pages.add_named(&snaptap.page, Some("snaptap"));
     pages.add_named(&keymap.page, Some("keymap"));
+    pages.add_named(&macros.page, Some("macros"));
     pages.add_named(&settings.page, Some("settings"));
 
     let searching = adw::StatusPage::builder()
@@ -207,7 +211,7 @@ pub fn build(app: &adw::Application) {
         });
     }
 
-    let ui = Rc::new(Ui { ctx, window: window.clone(), title: content_title.clone(), main, searching, device_label, list, overview, lighting, colors, actuation, snaptap, keymap, settings });
+    let ui = Rc::new(Ui { ctx, window: window.clone(), title: content_title.clone(), main, searching, device_label, list, overview, lighting, colors, actuation, snaptap, keymap, macros, settings });
     glib::spawn_future_local(async move {
         while let Ok(ev) = ev_rx.recv().await {
             ui.handle(ev);
@@ -231,6 +235,7 @@ struct Ui {
     snaptap: snaptap::SnapTap,
     colors: colors::Colors,
     keymap: keymap::Keymap,
+    macros: macros::Macros,
     settings: settings::Settings,
 }
 
@@ -241,6 +246,7 @@ impl Ui {
                 Event::Snapshot(_) => eprintln!("event: Snapshot"),
                 Event::Depth { .. } => {}
                 Event::RestorePlan { changes, .. } => eprintln!("event: RestorePlan {changes:?}"),
+                Event::Macros(list) => eprintln!("event: Macros {} slots, used: {:?}", list.len(), list.iter().filter(|m| !m.steps.is_empty()).map(|m| (m.slot, m.repeat, m.steps.len())).collect::<Vec<_>>()),
                 Event::Colors { slot, data } => eprintln!("event: Colors slot {slot}, {} bytes, first {:?}", data.len(), &data[..data.len().min(12)]),
                 other => eprintln!("event: {other:?}"),
             }
@@ -258,6 +264,7 @@ impl Ui {
                 self.device_label.set_label("Not connected");
                 self.list.set_sensitive(false);
                 self.actuation.stop_live();
+                self.macros.reset();
                 *self.ctx.snap.borrow_mut() = None;
             }
             Event::Snapshot(s) => {
@@ -268,6 +275,7 @@ impl Ui {
                 self.snaptap.update(&s);
                 self.colors.update(&s);
                 self.keymap.update(&s);
+                self.macros.update(&s);
                 self.settings.update(&s);
                 self.ctx.syncing.set(false);
                 self.device_label.set_label(&format!("{}\n{}, firmware {}", s.model, s.connection, s.firmware_label()));
@@ -283,6 +291,11 @@ impl Ui {
                 self.title.set_subtitle("");
                 self.ctx.toast(&msg);
                 self.colors.refresh_state();
+            }
+            Event::Macros(list) => {
+                #[cfg(debug_assertions)]
+                self.self_test_macros(&list);
+                self.macros.macros(list);
             }
             Event::Colors { slot, data } => {
                 #[cfg(debug_assertions)]
@@ -312,6 +325,7 @@ impl Ui {
     /// FUN60_SELFTEST=snaptap pair Z + X, then remove the pair
     /// FUN60_SELFTEST=colors  save color slot 0 back unchanged
     /// FUN60_SELFTEST=backup  make a backup (no writes to the keyboard)
+    /// FUN60_SELFTEST=macros  read all macros, save the first used one back unchanged
     /// FUN60_SELFTEST=plan  no writes: restore plans for the current state and every backup
     /// Anything else does nothing.
     fn self_test(&self, s: &Snapshot) {
@@ -343,6 +357,7 @@ impl Ui {
                 }
             }
             "backup" => self.ctx.send_always(Cmd::Backup),
+            "macros" => self.ctx.send_always(Cmd::LoadMacros),
             "colors" => eprintln!("self-test: colors: waiting for slot 0, then saving it back unchanged"),
             "sleep" => {
                 if let Some(sl) = s.sleep {
@@ -390,13 +405,24 @@ impl Ui {
                     self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
                 }
             }
-            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, backup, plan)"),
+            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, macros, backup, plan)"),
         }
     }
 }
 
 #[cfg(debug_assertions)]
 impl Ui {
+    fn self_test_macros(&self, list: &[crate::device::Macro]) {
+        thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
+        if std::env::var("FUN60_SELFTEST").as_deref() != Ok("macros") || DONE.with(|d| d.replace(true)) {
+            return;
+        }
+        if let Some(m) = list.iter().find(|m| !m.steps.is_empty()) {
+            eprintln!("self-test: saving macro {} back unchanged: {:?}", m.slot, m);
+            self.ctx.send_always(Cmd::SaveMacro(m.clone()));
+        }
+    }
+
     fn self_test_colors(&self, slot: u8, data: &[u8]) {
         thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
         if std::env::var("FUN60_SELFTEST").as_deref() == Ok("colors") && slot == 0 && !DONE.with(|d| d.replace(true)) {

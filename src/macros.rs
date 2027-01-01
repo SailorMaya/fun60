@@ -1,0 +1,228 @@
+//! Building and describing macros, without any GTK.
+
+use iot_driver::protocol::hid;
+use monsgeek_transport::protocol::HidUsage;
+
+use crate::device::MacroStep;
+
+const LSHIFT: u8 = 0xE1;
+const RSHIFT: u8 = 0xE5;
+
+/// Linux evdev key code (GDK hardware keycode minus 8) to HID usage.
+pub fn evdev_to_hid(code: u32) -> Option<u8> {
+    const LETTERS: [(u32, u8); 26] = [
+        (30, 0x04), (48, 0x05), (46, 0x06), (32, 0x07), (18, 0x08), (33, 0x09), (34, 0x0A), (35, 0x0B),
+        (23, 0x0C), (36, 0x0D), (37, 0x0E), (38, 0x0F), (50, 0x10), (49, 0x11), (24, 0x12), (25, 0x13),
+        (16, 0x14), (19, 0x15), (31, 0x16), (20, 0x17), (22, 0x18), (47, 0x19), (17, 0x1A), (45, 0x1B),
+        (21, 0x1C), (44, 0x1D),
+    ];
+    if let Some(&(_, h)) = LETTERS.iter().find(|(e, _)| *e == code) {
+        return Some(h);
+    }
+    Some(match code {
+        2..=10 => 0x1E + (code - 2) as u8, // 1-9
+        11 => 0x27,                        // 0
+        1 => 0x29,                         // Esc
+        12 => 0x2D,
+        13 => 0x2E,
+        14 => 0x2A, // Backspace
+        15 => 0x2B, // Tab
+        26 => 0x2F,
+        27 => 0x30,
+        28 => 0x28, // Enter
+        29 => 0xE0,
+        39 => 0x33,
+        40 => 0x34,
+        41 => 0x35,
+        42 => 0xE1,
+        43 => 0x31,
+        51 => 0x36,
+        52 => 0x37,
+        53 => 0x38,
+        54 => 0xE5,
+        55 => 0x55,
+        56 => 0xE2,
+        57 => 0x2C, // Space
+        58 => 0x39, // Caps Lock
+        59..=68 => 0x3A + (code - 59) as u8, // F1-F10
+        69 => 0x53,
+        70 => 0x47,
+        71 => 0x5F,
+        72 => 0x60,
+        73 => 0x61,
+        74 => 0x56,
+        75 => 0x5C,
+        76 => 0x5D,
+        77 => 0x5E,
+        78 => 0x57,
+        79 => 0x59,
+        80 => 0x5A,
+        81 => 0x5B,
+        82 => 0x62,
+        83 => 0x63,
+        86 => 0x64,
+        87 => 0x44, // F11
+        88 => 0x45, // F12
+        96 => 0x58,
+        97 => 0xE4,
+        98 => 0x54,
+        99 => 0x46, // Print Screen
+        100 => 0xE6,
+        102 => 0x4A, // Home
+        103 => 0x52, // Up
+        104 => 0x4B, // Page Up
+        105 => 0x50, // Left
+        106 => 0x4F, // Right
+        107 => 0x4D, // End
+        108 => 0x51, // Down
+        109 => 0x4E, // Page Down
+        110 => 0x49, // Insert
+        111 => 0x4C, // Delete
+        119 => 0x48, // Pause
+        125 => 0xE3,
+        126 => 0xE7,
+        127 => 0x65, // Menu
+        183..=194 => 0x68 + (code - 183) as u8, // F13-F24
+        _ => return None,
+    })
+}
+
+/// Steps that type `text`; characters a keyboard can't type are skipped.
+pub fn from_text(text: &str, delay: u16) -> Vec<MacroStep> {
+    let mut out = Vec::new();
+    for ch in text.chars() {
+        let Some((code, shift)) = hid::char_to_hid(ch) else { continue };
+        let step = |code, down| MacroStep { code, down, delay };
+        if shift {
+            out.push(MacroStep { code: LSHIFT, down: true, delay: 0 });
+            out.push(step(code, true));
+            out.push(MacroStep { code, down: false, delay: 0 });
+            out.push(step(LSHIFT, false));
+        } else {
+            out.push(step(code, true));
+            out.push(step(code, false));
+        }
+    }
+    out
+}
+
+/// Turn recorded (code, down, ms since start) events into steps.
+/// With `keep_timing` each pause is the real one (capped at 10 s), otherwise `delay`.
+pub fn from_recording(events: &[(u8, bool, u64)], keep_timing: bool, delay: u16) -> Vec<MacroStep> {
+    events
+        .iter()
+        .enumerate()
+        .map(|(i, &(code, down, t))| {
+            let pause = if keep_timing {
+                events.get(i + 1).map_or(delay as u64, |n| n.2.saturating_sub(t)).min(10_000) as u16
+            } else {
+                delay
+            };
+            MacroStep { code, down, delay: pause }
+        })
+        .collect()
+}
+
+/// Every key pressed is released again.
+pub fn balanced(steps: &[MacroStep]) -> bool {
+    let mut down = std::collections::BTreeSet::new();
+    for s in steps {
+        if s.down {
+            down.insert(s.code);
+        } else {
+            down.remove(&s.code);
+        }
+    }
+    down.is_empty()
+}
+
+pub fn key_name(code: u8) -> String {
+    match hid::key_name(HidUsage::new(code)) {
+        "" | "?" => format!("0x{code:02X}"),
+        n => n.to_string(),
+    }
+}
+
+/// The text it types, if it only types characters (with Shift).
+pub fn text_preview(steps: &[MacroStep]) -> Option<String> {
+    let mut shift = false;
+    let mut out = String::new();
+    for s in steps {
+        match (s.code, s.down) {
+            (LSHIFT | RSHIFT, d) => shift = d,
+            (c, true) => out.push(hid::keycode_to_char(c, shift)?),
+            (_, false) => {}
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Short readable form: taps as "A", held keys as "Ctrl+C".
+pub fn describe(steps: &[MacroStep]) -> String {
+    if steps.is_empty() {
+        return "Empty".into();
+    }
+    if let Some(t) = text_preview(steps) {
+        return format!("Types “{t}”");
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut held: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < steps.len() {
+        let s = steps[i];
+        let next = steps.get(i + 1);
+        if s.down && next.is_some_and(|n| n.code == s.code && !n.down) {
+            let mut name: Vec<String> = held.iter().map(|&h| key_name(h)).collect();
+            name.push(key_name(s.code));
+            parts.push(name.join("+"));
+            i += 2;
+            continue;
+        }
+        if s.down {
+            held.push(s.code);
+        } else if let Some(p) = held.iter().position(|&h| h == s.code) {
+            held.remove(p);
+        } else {
+            parts.push(format!("{}↑", key_name(s.code)));
+        }
+        i += 1;
+    }
+    for h in held {
+        parts.push(format!("{}↓", key_name(h)));
+    }
+    parts.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_round_trip() {
+        let steps = from_text("Hi there!", 20);
+        assert!(balanced(&steps));
+        assert_eq!(text_preview(&steps).as_deref(), Some("Hi there!"));
+    }
+
+    #[test]
+    fn describes_shortcuts() {
+        let st = |code, down| MacroStep { code, down, delay: 10 };
+        let steps = [st(0xE0, true), st(0x06, true), st(0x06, false), st(0xE0, false)];
+        assert_eq!(describe(&steps), "LCtrl+C");
+    }
+
+    #[test]
+    fn recording_timing() {
+        let ev = [(0x04, true, 0), (0x04, false, 120), (0x05, true, 500)];
+        let s = from_recording(&ev, true, 30);
+        assert_eq!(s.iter().map(|s| s.delay).collect::<Vec<_>>(), vec![120, 380, 30]);
+        assert!(from_recording(&ev, false, 30).iter().all(|s| s.delay == 30));
+    }
+
+    #[test]
+    fn evdev_letters() {
+        assert_eq!(evdev_to_hid(30), Some(0x04)); // A
+        assert_eq!(evdev_to_hid(44), Some(0x1D)); // Z
+        assert_eq!(evdev_to_hid(57), Some(0x2C)); // Space
+    }
+}

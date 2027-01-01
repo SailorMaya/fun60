@@ -204,7 +204,7 @@ impl Keymap {
         self.sel_group.set_title(&format!("{label} on the {}", self.layer_name()));
         self.sel_group.set_description(Some(&match &now {
             Some(a) if a == "Disabled" && layer == KeyLayer::Fn => "Now: nothing extra (types its base key)".to_string(),
-            Some(a) => format!("Now: {a}"),
+            Some(a) => format!("Now: {}", friendly(a)),
             None => "Not read from the keyboard".to_string(),
         }));
         if let Some(b) = now.as_ref().and_then(|a| self.buttons.borrow().get(a).cloned()) {
@@ -273,7 +273,26 @@ impl Keymap {
 }
 
 /// Fit an action name on a keycap.
+/// Macro actions as the Macros page names them ("Macro(0,hold)" is "Macro 1, while held").
+fn friendly(a: &str) -> String {
+    use iot_driver::key_action::KeyAction;
+    match a.parse::<KeyAction>() {
+        Ok(KeyAction::Macro { index, kind }) => {
+            let how = match kind {
+                1 => ", press to start and stop",
+                2 => ", repeats while held",
+                _ => "",
+            };
+            format!("Macro {}{how}", index as u32 + 1)
+        }
+        _ => a.to_string(),
+    }
+}
+
 fn short(a: &str) -> String {
+    if let Ok(iot_driver::key_action::KeyAction::Macro { index, .. }) = a.parse() {
+        return format!("Macro {}", index as u32 + 1);
+    }
     let s = a
         .replace("Volume ", "Vol ")
         .replace("Brightness", "Bri")

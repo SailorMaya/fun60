@@ -47,6 +47,10 @@ pub enum Cmd {
     LoadColors(u8),
     /// Write a stored per-key color slot (RGB per matrix position) and read it back.
     SaveColors { slot: u8, data: Vec<u8> },
+    /// Read all macro slots.
+    LoadMacros,
+    /// Write one macro (no events clears it) and read it back.
+    SaveMacro(Macro),
     /// Pair two matrix positions for Snap-Tap.
     SetSnapTap(u8, u8),
     ClearSnapTap(u8),
@@ -88,6 +92,8 @@ pub enum Event {
     Error(String),
     Depth { pos: u8, mm: f32 },
     BackupSaved(PathBuf),
+    /// Macro slots as read from the keyboard (all of them, or the one just saved).
+    Macros(Vec<Macro>),
     /// A stored color slot's contents, RGB per matrix position.
     Colors { slot: u8, data: Vec<u8> },
     /// Long operation progress, for a status line.
@@ -106,6 +112,26 @@ pub struct Led {
     #[serde(default)]
     pub slot: u8,
 }
+
+/// One key event of a macro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacroStep {
+    /// HID usage code.
+    pub code: u8,
+    pub down: bool,
+    /// Pause after this step, in ms.
+    pub delay: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Macro {
+    pub slot: u8,
+    /// How many times one press plays it.
+    pub repeat: u16,
+    pub steps: Vec<MacroStep>,
+}
+
+pub const MACRO_SLOTS: u8 = monsgeek_transport::protocol::MacroSlot::COUNT;
 
 /// LED mode that shows a stored per-key color slot.
 pub const MODE_OWN_COLORS: u8 = 13;
@@ -529,6 +555,36 @@ impl Worker {
                 led.write(self.kb()?)?;
                 self.verify("lighting", |s| s.led.is_some_and(|l| l.matches(&led)))
             }
+            Cmd::LoadMacros => {
+                let mut out = Vec::new();
+                for slot in 0..MACRO_SLOTS {
+                    self.send(Event::Progress(format!("Reading macro {}/{MACRO_SLOTS}…", slot + 1)));
+                    out.push(self.read_macro(slot)?);
+                }
+                self.send(Event::Progress(String::new()));
+                self.send(Event::Macros(out));
+                Ok(())
+            }
+            Cmd::SaveMacro(m) => {
+                let slot = monsgeek_transport::protocol::MacroSlot::try_from(m.slot).map_err(|_| anyhow!("bad macro slot"))?;
+                let events: Vec<(u8, bool, u16)> = m.steps.iter().map(|s| (s.code, s.down, s.delay)).collect();
+                self.kb()?.set_macro(slot, &events, m.repeat)?;
+                std::thread::sleep(Duration::from_millis(100));
+                let back = self.read_macro(m.slot)?;
+                let same = back.steps == m.steps && (m.steps.is_empty() || back.repeat == m.repeat);
+                if same {
+                    self.send(Event::Saved(if m.steps.is_empty() {
+                        format!("Macro {} deleted", m.slot + 1)
+                    } else {
+                        format!("Macro {} saved on the keyboard", m.slot + 1)
+                    }));
+                } else {
+                    eprintln!("fun60: macro {} wrote {m:?}, read {back:?}", m.slot);
+                    self.send(Event::Error(format!("Macro {} reads back different", m.slot + 1)));
+                }
+                self.send(Event::Macros(vec![back]));
+                Ok(())
+            }
             Cmd::LoadColors(slot) => {
                 let data = self.kb()?.download_userpic(slot)?;
                 self.send(Event::Colors { slot, data });
@@ -844,6 +900,17 @@ impl Worker {
                 Err(_) => break,
             }
         }
+    }
+
+    fn read_macro(&self, slot: u8) -> Result<Macro> {
+        let s = monsgeek_transport::protocol::MacroSlot::try_from(slot).map_err(|_| anyhow!("bad macro slot"))?;
+        let raw = self.kb()?.get_macro(s)?;
+        let (repeat, events) = monsgeek_keyboard::parse_macro_events(&raw);
+        Ok(Macro {
+            slot,
+            repeat,
+            steps: events.iter().map(|e| MacroStep { code: e.keycode, down: e.is_down, delay: e.delay_ms }).collect(),
+        })
     }
 
     fn read_colors(&self) -> Result<Vec<Vec<u8>>> {

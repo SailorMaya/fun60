@@ -1,0 +1,523 @@
+//! Macros: 50 slots on the keyboard, each a list of key steps, put on a key through the keymap.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
+
+use adw::prelude::*;
+
+use super::Ctx;
+use super::widgets::{keyboard_card, toggle_group};
+use crate::device::{Cmd, KeyLayer, MACRO_SLOTS, Macro, Snapshot};
+use crate::keyboard_view::KeyboardView;
+use crate::macros;
+
+/// How a key plays its macro: (driver suffix, label).
+const KINDS: [(&str, &str); 3] = [("", "Plays it on each press"), (",toggle", "Press to start, press again to stop"), (",hold", "Repeats while held")];
+
+#[derive(Clone)]
+pub struct Macros {
+    pub page: adw::PreferencesPage,
+    ctx: Rc<Ctx>,
+    all: Rc<RefCell<Vec<Macro>>>,
+    loaded: Rc<Cell<bool>>,
+    list: adw::PreferencesGroup,
+    list_rows: Rc<RefCell<Vec<gtk::Widget>>>,
+    new_btn: gtk::Button,
+
+    editor: adw::PreferencesGroup,
+    /// The macro being edited (not saved yet).
+    edit: Rc<RefCell<Option<Macro>>>,
+    steps_label: gtk::Label,
+    record: gtk::ToggleButton,
+    text: adw::EntryRow,
+    delay: adw::SpinRow,
+    keep_timing: adw::SwitchRow,
+    repeat: adw::SpinRow,
+    save: gtk::Button,
+    delete: gtk::Button,
+    recording: Rc<RefCell<Option<Recording>>>,
+
+    assign: adw::PreferencesGroup,
+    view: KeyboardView,
+    layers: adw::ToggleGroup,
+    kind: adw::ComboRow,
+    put: gtk::Button,
+    assign_note: gtk::Label,
+}
+
+struct Recording {
+    start: Instant,
+    events: Vec<(u8, bool, u64)>,
+    controller: gtk::EventControllerKey,
+    root: gtk::Widget,
+}
+
+impl Macros {
+    pub fn new(ctx: Rc<Ctx>) -> Self {
+        let page = adw::PreferencesPage::new();
+
+        let list = adw::PreferencesGroup::builder()
+            .title("Macros")
+            .description("A macro plays a series of keys from one key press. The keyboard stores 50.")
+            .build();
+        let new_btn = gtk::Button::builder().label("New macro").valign(gtk::Align::Center).build();
+        new_btn.add_css_class("pill");
+        list.set_header_suffix(Some(&new_btn));
+        page.add(&list);
+
+        let editor = adw::PreferencesGroup::builder().visible(false).build();
+        let steps_label = gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).build();
+        steps_label.add_css_class("macro-steps");
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        card.add_css_class("card");
+        steps_label.set_margin_top(12);
+        steps_label.set_margin_bottom(12);
+        steps_label.set_margin_start(12);
+        steps_label.set_margin_end(12);
+        card.append(&steps_label);
+        editor.add(&card);
+        let record = gtk::ToggleButton::builder().label("Record keys").build();
+        record.add_css_class("pill");
+        let rec_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        rec_box.set_margin_top(12);
+        rec_box.set_margin_bottom(12);
+        let rec_hint = gtk::Label::builder()
+            .label("Records the keys you press in this window. Click again to stop.")
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .build();
+        rec_hint.add_css_class("dim-label");
+        rec_box.append(&rec_hint);
+        rec_box.append(&record);
+        editor.add(&rec_box);
+
+        let opts = adw::PreferencesGroup::new();
+        let text = adw::EntryRow::builder().title("Or type the text it should type").show_apply_button(true).build();
+        let delay = adw::SpinRow::builder()
+            .title("Pause between keys")
+            .subtitle("Milliseconds")
+            .adjustment(&gtk::Adjustment::new(20.0, 0.0, 2000.0, 5.0, 50.0, 0.0))
+            .build();
+        let keep_timing = adw::SwitchRow::builder()
+            .title("Keep the recorded timing")
+            .subtitle("Off: use the pause above between all keys")
+            .active(true)
+            .build();
+        let repeat = adw::SpinRow::builder()
+            .title("Plays per press")
+            .subtitle("For keys set to play it on each press")
+            .adjustment(&gtk::Adjustment::new(1.0, 1.0, 999.0, 1.0, 10.0, 0.0))
+            .build();
+        opts.add(&text);
+        opts.add(&delay);
+        opts.add(&keep_timing);
+        opts.add(&repeat);
+        opts.set_margin_bottom(12);
+        editor.add(&opts);
+
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let delete = gtk::Button::builder().label("Delete macro").build();
+        delete.add_css_class("pill");
+        delete.add_css_class("destructive-action");
+        let spacer = gtk::Box::builder().hexpand(true).build();
+        let save = gtk::Button::builder().label("Save to keyboard").build();
+        save.add_css_class("pill");
+        save.add_css_class("suggested-action");
+        bar.append(&delete);
+        bar.append(&spacer);
+        bar.append(&save);
+        editor.add(&bar);
+        page.add(&editor);
+
+        let assign = adw::PreferencesGroup::builder()
+            .title("Put it on a key")
+            .description("Keys with a macro show it on the Keymap page, where “Back to the keycap” takes it off again.")
+            .visible(false)
+            .build();
+        let layers = toggle_group(&[("base".into(), "Base layer".into()), ("fn".into(), "Fn layer".into())]);
+        let lrow = adw::ActionRow::builder().title("Layer").build();
+        lrow.add_suffix(&layers);
+        assign.add(&lrow);
+        let kind = adw::ComboRow::builder()
+            .title("How the key plays it")
+            .model(&gtk::StringList::new(&KINDS.map(|k| k.1)))
+            .build();
+        assign.add(&kind);
+        let view = KeyboardView::new(false);
+        let hint = gtk::Label::new(Some("Click the key that should play this macro."));
+        let kb_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        kb_box.set_margin_top(12);
+        kb_box.append(&keyboard_card(&view, &hint));
+        assign.add(&kb_box);
+        let abar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        abar.set_margin_top(12);
+        let assign_note = gtk::Label::builder().xalign(0.0).wrap(true).hexpand(true).build();
+        assign_note.add_css_class("dim-label");
+        let put = gtk::Button::builder().label("Put on this key").build();
+        put.add_css_class("pill");
+        put.add_css_class("suggested-action");
+        abar.append(&assign_note);
+        abar.append(&put);
+        assign.add(&abar);
+        page.add(&assign);
+
+        let me = Self {
+            page,
+            ctx,
+            all: Rc::default(),
+            loaded: Rc::default(),
+            list,
+            list_rows: Rc::default(),
+            new_btn,
+            editor,
+            edit: Rc::default(),
+            steps_label,
+            record,
+            text,
+            delay,
+            keep_timing,
+            repeat,
+            save,
+            delete,
+            recording: Rc::default(),
+            assign,
+            view,
+            layers,
+            kind,
+            put,
+            assign_note,
+        };
+        me.wire();
+        me.refresh_list();
+        me
+    }
+
+    fn wire(&self) {
+        // Read the slots the first time the page is shown.
+        let m = self.clone();
+        self.page.connect_map(move |_| {
+            if !m.loaded.get() && m.ctx.snap.borrow().is_some() {
+                m.loaded.set(true);
+                m.ctx.send_always(Cmd::LoadMacros);
+            }
+        });
+        let m = self.clone();
+        self.new_btn.connect_clicked(move |_| {
+            let free = m.all.borrow().iter().find(|x| x.steps.is_empty()).map(|x| x.slot);
+            match free {
+                Some(slot) => m.open(Macro { slot, repeat: 1, steps: Vec::new() }),
+                None => m.ctx.toast("All 50 macro slots are in use"),
+            }
+        });
+        let m = self.clone();
+        self.record.connect_toggled(move |b| {
+            if b.is_active() {
+                m.start_recording();
+            } else {
+                m.stop_recording();
+            }
+        });
+        let m = self.clone();
+        self.text.connect_apply(move |e| {
+            let steps = macros::from_text(&e.text(), m.delay.value() as u16);
+            if let Some(x) = m.edit.borrow_mut().as_mut() {
+                x.steps = steps;
+            }
+            m.refresh_editor();
+        });
+        let m = self.clone();
+        self.repeat.connect_value_notify(move |r| {
+            if let Some(x) = m.edit.borrow_mut().as_mut() {
+                x.repeat = r.value() as u16;
+            }
+            m.refresh_buttons();
+        });
+        let m = self.clone();
+        self.save.connect_clicked(move |_| {
+            if let Some(x) = m.edit.borrow().clone() {
+                m.ctx.send_always(Cmd::SaveMacro(x));
+            }
+        });
+        let m = self.clone();
+        self.delete.connect_clicked(move |_| {
+            let Some(slot) = m.edit.borrow().as_ref().map(|x| x.slot) else { return };
+            let used = m.keys_using(slot);
+            let dialog = adw::AlertDialog::builder()
+                .heading(format!("Delete macro {}?", slot + 1))
+                .body(if used.is_empty() {
+                    "It isn't on any key.".to_string()
+                } else {
+                    format!("It's still on {}. Those keys will do nothing until you change them on the Keymap page.", used.join(", "))
+                })
+                .build();
+            dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+            dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            let m2 = m.clone();
+            dialog.connect_response(None, move |_, r| {
+                if r == "delete" {
+                    m2.ctx.send_always(Cmd::SaveMacro(Macro { slot, repeat: 0, steps: Vec::new() }));
+                }
+            });
+            dialog.present(Some(&m.page));
+        });
+        let m = self.clone();
+        self.view.connect_selection_changed(move || m.refresh_buttons());
+        let m = self.clone();
+        self.layers.connect_active_name_notify(move |_| m.refresh_buttons());
+        let m = self.clone();
+        self.put.connect_clicked(move |_| {
+            let Some(slot) = m.edit.borrow().as_ref().map(|x| x.slot) else { return };
+            let Some(&pos) = m.view.selected_positions().first() else { return };
+            let suffix = KINDS.get(m.kind.selected() as usize).map_or("", |k| k.0);
+            m.ctx.send_always(Cmd::SetKey { pos, layer: m.layer(), action: format!("Macro({slot}{suffix})") });
+        });
+    }
+
+    fn layer(&self) -> KeyLayer {
+        if self.layers.active_name().as_deref() == Some("fn") { KeyLayer::Fn } else { KeyLayer::Base }
+    }
+
+    fn start_recording(&self) {
+        let Some(root) = self.page.root().map(|r| r.upcast::<gtk::Widget>()) else { return };
+        let controller = gtk::EventControllerKey::new();
+        controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let rec = self.recording.clone();
+        let m = self.clone();
+        controller.connect_key_pressed(move |_, _, code, _| {
+            if let Some(r) = rec.borrow_mut().as_mut() {
+                if let Some(h) = macros::evdev_to_hid(code.saturating_sub(8)) {
+                    // Ignore auto-repeat while a key is held.
+                    let held = r.events.iter().rev().find(|e| e.0 == h).is_some_and(|e| e.1);
+                    if !held {
+                        r.events.push((h, true, r.start.elapsed().as_millis() as u64));
+                    }
+                }
+            }
+            m.show_recording();
+            gtk::glib::Propagation::Stop
+        });
+        let rec = self.recording.clone();
+        let m = self.clone();
+        controller.connect_key_released(move |_, _, code, _| {
+            if let Some(r) = rec.borrow_mut().as_mut() {
+                if let Some(h) = macros::evdev_to_hid(code.saturating_sub(8)) {
+                    if r.events.iter().any(|e| e.0 == h) {
+                        r.events.push((h, false, r.start.elapsed().as_millis() as u64));
+                    }
+                }
+            }
+            m.show_recording();
+        });
+        root.add_controller(controller.clone());
+        *self.recording.borrow_mut() = Some(Recording { start: Instant::now(), events: Vec::new(), controller, root });
+        self.record.set_label("Stop recording");
+        self.show_recording();
+    }
+
+    fn stop_recording(&self) {
+        let Some(r) = self.recording.borrow_mut().take() else { return };
+        r.root.remove_controller(&r.controller);
+        self.record.set_label("Record keys");
+        if !r.events.is_empty() {
+            let steps = macros::from_recording(&r.events, self.keep_timing.is_active(), self.delay.value() as u16);
+            if let Some(x) = self.edit.borrow_mut().as_mut() {
+                x.steps = steps;
+            }
+        }
+        self.refresh_editor();
+    }
+
+    fn show_recording(&self) {
+        if let Some(r) = self.recording.borrow().as_ref() {
+            let steps = macros::from_recording(&r.events, false, 0);
+            self.steps_label.set_label(&if steps.is_empty() {
+                "Recording… press the keys now.".to_string()
+            } else {
+                format!("Recording… {}", macros::describe(&steps))
+            });
+        }
+    }
+
+    fn open(&self, x: Macro) {
+        self.record.set_active(false);
+        self.repeat.set_value(x.repeat.max(1) as f64);
+        self.text.set_text("");
+        *self.edit.borrow_mut() = Some(x);
+        self.editor.set_visible(true);
+        self.assign.set_visible(true);
+        self.refresh_editor();
+    }
+
+    fn stored(&self, slot: u8) -> Option<Macro> {
+        self.all.borrow().iter().find(|x| x.slot == slot).cloned()
+    }
+
+    fn refresh_editor(&self) {
+        let Some(x) = self.edit.borrow().clone() else { return };
+        self.editor.set_title(&format!("Macro {}", x.slot + 1));
+        let mut text = macros::describe(&x.steps);
+        if !x.steps.is_empty() && !macros::balanced(&x.steps) {
+            text.push_str("\n\nSome keys are never let go; the computer would see them held down.");
+        }
+        self.steps_label.set_label(&text);
+        self.refresh_buttons();
+    }
+
+    fn refresh_buttons(&self) {
+        let x = self.edit.borrow().clone();
+        let Some(x) = x else { return };
+        let stored = self.stored(x.slot);
+        let saved = stored.as_ref().is_some_and(|s| !s.steps.is_empty());
+        let changed = stored.as_ref().is_none_or(|s| s.steps != x.steps || (s.repeat != x.repeat && !x.steps.is_empty()));
+        self.save.set_sensitive(changed && !x.steps.is_empty() && self.recording.borrow().is_none());
+        self.delete.set_sensitive(saved);
+        let sel = self.view.selected_positions();
+        let key_ok = sel.first().is_some_and(|&p| {
+            let snap = self.ctx.snap.borrow();
+            let name = snap.as_ref().and_then(|s| s.key_names.get(p as usize).cloned()).unwrap_or_default();
+            !(name == "Fn" && self.layer() == KeyLayer::Base)
+        });
+        self.put.set_sensitive(saved && !changed && key_ok);
+        self.assign_note.set_label(&if !saved || changed {
+            "Save the macro first.".to_string()
+        } else if sel.is_empty() {
+            let used = self.keys_using(x.slot);
+            if used.is_empty() { "Not on any key yet.".into() } else { format!("On {} now.", used.join(", ")) }
+        } else if !key_ok {
+            "The Fn key itself can't get a macro on the base layer.".into()
+        } else {
+            String::new()
+        });
+    }
+
+    /// Keys (as "Q" or "Fn+Q") that play macro `slot`.
+    fn keys_using(&self, slot: u8) -> Vec<String> {
+        use iot_driver::key_action::KeyAction;
+        let snap = self.ctx.snap.borrow();
+        let Some(s) = snap.as_ref() else { return Vec::new() };
+        let Some(km) = &s.keymap else { return Vec::new() };
+        let mut out = Vec::new();
+        let check = |slots: &[crate::device::KeySlot], prefix: &str, out: &mut Vec<String>| {
+            for (i, k) in slots.iter().enumerate() {
+                if let KeyAction::Macro { index, .. } = KeyAction::from_config_bytes(k.raw) {
+                    if index == slot {
+                        let name = s.key_names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or(format!("#{i}"));
+                        out.push(format!("{prefix}{name}"));
+                    }
+                }
+            }
+        };
+        check(&km.base, "", &mut out);
+        if let Some(f) = &km.fn_layer {
+            check(f, "Fn+", &mut out);
+        }
+        out
+    }
+
+    fn refresh_list(&self) {
+        for w in self.list_rows.borrow_mut().drain(..) {
+            self.list.remove(&w);
+        }
+        let mut rows: Vec<gtk::Widget> = Vec::new();
+        let all = self.all.borrow().clone();
+        let used: Vec<&Macro> = all.iter().filter(|x| !x.steps.is_empty()).collect();
+        self.new_btn.set_sensitive(self.loaded.get() && !all.is_empty());
+        if all.is_empty() {
+            let r = adw::ActionRow::builder().title("Reading the macros from the keyboard…").build();
+            self.list.add(&r);
+            rows.push(r.upcast());
+        } else if used.is_empty() {
+            let r = adw::ActionRow::builder().title("No macros yet").build();
+            self.list.add(&r);
+            rows.push(r.upcast());
+        }
+        for x in used {
+            let keys = self.keys_using(x.slot);
+            let mut sub = macros::describe(&x.steps);
+            if x.repeat > 1 {
+                sub.push_str(&format!(", {} times", x.repeat));
+            }
+            sub.push_str(&if keys.is_empty() { " · not on a key".to_string() } else { format!(" · on {}", keys.join(", ")) });
+            let r = adw::ActionRow::builder()
+                .title(format!("Macro {}", x.slot + 1))
+                .subtitle(gtk::glib::markup_escape_text(&sub).as_str())
+                .activatable(true)
+                .build();
+            r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let m = self.clone();
+            let x2 = x.clone();
+            r.connect_activated(move |_| m.open(x2.clone()));
+            self.list.add(&r);
+            rows.push(r.upcast());
+        }
+        *self.list_rows.borrow_mut() = rows;
+    }
+
+    /// Macros arrived from the keyboard: all slots, or one that was just saved.
+    pub fn macros(&self, got: Vec<Macro>) {
+        {
+            let mut all = self.all.borrow_mut();
+            if got.len() == MACRO_SLOTS as usize {
+                *all = got.clone();
+            } else {
+                for x in &got {
+                    match all.iter_mut().find(|a| a.slot == x.slot) {
+                        Some(a) => *a = x.clone(),
+                        None => all.push(x.clone()),
+                    }
+                }
+            }
+        }
+        // The open macro was saved or deleted: show what the keyboard has now.
+        let open = self.edit.borrow().as_ref().map(|x| x.slot);
+        if let Some(slot) = open {
+            if got.len() < MACRO_SLOTS as usize && got.iter().any(|x| x.slot == slot) {
+                let now = self.stored(slot).unwrap_or_default();
+                if now.steps.is_empty() {
+                    *self.edit.borrow_mut() = None;
+                    self.editor.set_visible(false);
+                    self.assign.set_visible(false);
+                } else {
+                    *self.edit.borrow_mut() = Some(now);
+                    self.refresh_editor();
+                }
+            }
+        }
+        self.refresh_list();
+        #[cfg(debug_assertions)]
+        if got.len() == MACRO_SLOTS as usize {
+            // FUN60_OPEN_MACRO=<slot>: open that macro right away (for screenshots).
+            if let Some(x) = std::env::var("FUN60_OPEN_MACRO").ok().and_then(|v| v.parse::<u8>().ok()).and_then(|s| self.stored(s)) {
+                self.open(x);
+            }
+        }
+    }
+
+    pub fn update(&self, s: &Snapshot) {
+        self.view.set_key_names(&s.key_names);
+        if !self.loaded.get() && self.page.is_mapped() {
+            self.loaded.set(true);
+            self.ctx.send_always(Cmd::LoadMacros);
+        }
+        // Keymap changes (a macro put on a key) show in the list and the note.
+        let m = self.clone();
+        gtk::glib::idle_add_local_once(move || {
+            m.refresh_list();
+            m.refresh_buttons();
+        });
+    }
+
+    /// The keyboard was unplugged: read the macros again next time.
+    pub fn reset(&self) {
+        self.loaded.set(false);
+        self.all.borrow_mut().clear();
+        *self.edit.borrow_mut() = None;
+        self.editor.set_visible(false);
+        self.assign.set_visible(false);
+        self.refresh_list();
+    }
+}
