@@ -154,6 +154,50 @@ pub const MACRO_SLOTS: [u8; 8] = [0, 2, 4, 6, 8, 10, 12, 14];
 /// slot 0 is right.
 pub const MACRO_FORMAT: u8 = 2;
 
+/// Bytes a macro may take on the keyboard: 4 pages of 56, the last 4 of them the
+/// end marker, so a write never reaches past the slot's 256 bytes.
+pub const MACRO_MAX_BYTES: usize = 4 * 56 - 4;
+
+/// A macro as the keyboard stores it: repeat count, then each step as
+/// [key, down flag | delay] (1-127 ms) or [key, down flag, delay lo, delay hi].
+pub fn encode_macro(m: &Macro) -> Vec<u8> {
+    let mut out = m.repeat.to_le_bytes().to_vec();
+    for s in &m.steps {
+        let down = if s.down { 0x80 } else { 0 };
+        if (1..=127).contains(&s.delay) {
+            out.extend([s.code, down | s.delay as u8]);
+        } else {
+            out.extend([s.code, down]);
+            out.extend(s.delay.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Write a macro like the vendor app: whole 56-byte pages, zero-filled, so the
+/// macro always ends in zeros. (The driver sends the last page short, and the
+/// keyboard then keeps old bytes from its buffer after it and plays on into them.)
+fn write_macro(kb: &RyKeyboard, m: &Macro) -> Result<()> {
+    use monsgeek_transport::command::SetMacroCommand;
+    // Never write slot 16 or higher: that overflows a buffer on the keyboard.
+    if !MACRO_SLOTS.contains(&m.slot) {
+        return Err(anyhow!("macro slot {} isn't used by this app", m.slot));
+    }
+    let data = encode_macro(m);
+    if data.len() > MACRO_MAX_BYTES {
+        return Err(anyhow!("{} is too long for the keyboard ({} of {MACRO_MAX_BYTES} bytes); use fewer keys", macro_label(m.slot), data.len()));
+    }
+    let pages = (data.len() + 4).div_ceil(56);
+    let mut buf = data;
+    buf.resize(pages * 56, 0);
+    for (page, chunk) in buf.chunks(56).enumerate() {
+        let last = page + 1 == pages;
+        let cmd = SetMacroCommand::new(m.slot, page as u8, last, chunk.to_vec()).map_err(|e| anyhow!("{e}"))?;
+        kb.transport().send_with_delay(&cmd, if last { 100 } else { 30 })?;
+    }
+    Ok(())
+}
+
 /// "Macro 3" for slot 4: macros are numbered 1-8 over the usable slots.
 pub fn macro_label(slot: u8) -> String {
     match MACRO_SLOTS.iter().position(|&s| s == slot) {
@@ -898,13 +942,11 @@ impl Worker {
                 if !MACRO_SLOTS.contains(&m.slot) {
                     return Err(anyhow!("macro slot {} isn't used by this app", m.slot));
                 }
-                let slot = monsgeek_transport::protocol::MacroSlot::try_from(m.slot).map_err(|_| anyhow!("bad macro slot"))?;
-                let events: Vec<(u8, bool, u16)> = m.steps.iter().map(|s| (s.code, s.down, s.delay)).collect();
                 let debug = std::env::var_os("FUN60_DEBUG").is_some();
                 if debug {
-                    eprintln!("macro-save: slot {} repeat {} events {events:?}", m.slot, m.repeat);
+                    eprintln!("macro-save: slot {} repeat {} steps {:?}", m.slot, m.repeat, m.steps.iter().map(|s| (s.code, s.down, s.delay)).collect::<Vec<_>>());
                 }
-                self.kb()?.set_macro(slot, &events, m.repeat)?;
+                write_macro(self.kb()?, &m)?;
                 std::thread::sleep(Duration::from_millis(100));
                 let back = self.read_macro(m.slot)?;
                 if debug {
@@ -1243,14 +1285,7 @@ impl Worker {
                     Change::SnapTapClear(k) => kb.clear_snaptap(*k)?,
                     Change::SnapTapPair(a, b) => kb.set_snaptap_pair(*a, *b)?,
                     Change::ColorSlot { slot, data } => kb.upload_userpic(*slot, data)?,
-                    Change::Macro(m) => {
-                        if !MACRO_SLOTS.contains(&m.slot) {
-                            return Err(anyhow!("macro slot {} isn't used by this app", m.slot));
-                        }
-                        let slot = monsgeek_transport::protocol::MacroSlot::try_from(m.slot).map_err(|_| anyhow!("bad macro slot"))?;
-                        let events: Vec<(u8, bool, u16)> = m.steps.iter().map(|s| (s.code, s.down, s.delay)).collect();
-                        kb.set_macro(slot, &events, m.repeat)?;
-                    }
+                    Change::Macro(m) => write_macro(kb, m)?,
                     Change::NotRestorable(_) => return Err(anyhow!("can't be restored by this app")),
                 }
                 Ok(())
@@ -1613,6 +1648,18 @@ mod tests {
         assert!(removes_last_fn(&[fnr, caps, fnr], &named, 2, caps));
         assert!(!removes_last_fn(&[[0; 4], fnr, fnr], &named, 2, caps));
         assert!(!removes_last_fn(&[[0; 4], caps, fnr], &named, 2, fnr));
+    }
+
+    #[test]
+    fn macros_always_end_in_zeros() {
+        let st = |code, down, delay| MacroStep { code, down, delay };
+        let m = Macro { slot: 2, repeat: 2, steps: vec![st(4, true, 20), st(4, false, 1000)] };
+        assert_eq!(encode_macro(&m), vec![2, 0, 4, 0x80 | 20, 4, 0, 0xE8, 0x03]);
+        // 2 + 26 steps * 2 = 54 bytes: the end marker needs a second page.
+        let long = Macro { slot: 2, repeat: 1, steps: (0..26).map(|i| st(4, i % 2 == 0, 20)).collect() };
+        let n = encode_macro(&long).len();
+        assert_eq!(n, 54);
+        assert_eq!((n + 4).div_ceil(56), 2);
     }
 
     #[test]

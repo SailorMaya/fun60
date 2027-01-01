@@ -396,7 +396,9 @@ impl Ui {
                 // Macro 2 (slot 2) must be empty: save "hi", check it reads back, delete it.
                 use crate::device::{Macro, MacroStep};
                 let steps = [(0x0B, true), (0x0B, false), (0x0C, true), (0x0C, false)].iter().map(|&(code, down)| MacroStep { code, down, delay: 30 }).collect();
-                eprintln!("self-test: save 'hi' as Macro 2, then delete it");
+                eprintln!("self-test: save a long macro as Macro 2, then 'hi' over it (must read back exactly), then delete it");
+                let long = (0..20).map(|i| MacroStep { code: 0x04, down: i % 2 == 0, delay: 1000 }).collect();
+                self.ctx.send_always(Cmd::SaveMacro(Macro { slot: 2, repeat: 1, steps: long }));
                 self.ctx.send_always(Cmd::SaveMacro(Macro { slot: 2, repeat: 3, steps }));
                 self.ctx.send_always(Cmd::SaveMacro(Macro { slot: 2, repeat: 0, steps: Vec::new() }));
             }
