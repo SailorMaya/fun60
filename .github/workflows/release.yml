@@ -17,7 +17,7 @@ jobs:
     container: archlinux:base-devel
     steps:
       - name: Install build dependencies
-        run: pacman -Syu --noconfirm --needed git rust gtk4 libadwaita hidapi protobuf alsa-lib pipewire clang github-cli
+        run: pacman -Syu --noconfirm --needed git rust gtk4 libadwaita hidapi protobuf alsa-lib pipewire libpulse clang github-cli
 
       - uses: actions/checkout@v4
 
