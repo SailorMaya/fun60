@@ -88,6 +88,24 @@ pub fn evdev_to_hid(code: u32) -> Option<u8> {
 }
 
 /// Steps that type `text`; characters a keyboard can't type are skipped.
+/// How long a key stays down when the timing is even (ms).
+pub const HOLD_MS: u16 = 20;
+
+/// Even timing: each step waits `pause` once every key is up again, and only
+/// HOLD_MS while a key is still held, so a long pause never holds a key down
+/// long enough to auto-repeat. (A step's delay is the wait after it.)
+pub fn even_timing(steps: &mut [MacroStep], pause: u16) {
+    let mut held = std::collections::BTreeSet::new();
+    for s in steps.iter_mut() {
+        if s.down {
+            held.insert(s.code);
+        } else {
+            held.remove(&s.code);
+        }
+        s.delay = if held.is_empty() { pause } else { HOLD_MS.min(pause) };
+    }
+}
+
 pub fn from_text(text: &str, delay: u16) -> Vec<MacroStep> {
     let mut out = Vec::new();
     for ch in text.chars() {
@@ -103,13 +121,14 @@ pub fn from_text(text: &str, delay: u16) -> Vec<MacroStep> {
             out.push(step(code, false));
         }
     }
+    even_timing(&mut out, delay);
     out
 }
 
 /// Turn recorded (code, down, ms since start) events into steps.
 /// With `keep_timing` each pause is the real one (capped at 10 s), otherwise `delay`.
 pub fn from_recording(events: &[(u8, bool, u64)], keep_timing: bool, delay: u16) -> Vec<MacroStep> {
-    events
+    let mut steps: Vec<MacroStep> = events
         .iter()
         .enumerate()
         .map(|(i, &(code, down, t))| {
@@ -120,7 +139,11 @@ pub fn from_recording(events: &[(u8, bool, u64)], keep_timing: bool, delay: u16)
             };
             MacroStep { code, down, delay: pause }
         })
-        .collect()
+        .collect();
+    if !keep_timing {
+        even_timing(&mut steps, delay);
+    }
+    steps
 }
 
 /// Every key pressed is released again.
@@ -216,7 +239,18 @@ mod tests {
         let ev = [(0x04, true, 0), (0x04, false, 120), (0x05, true, 500)];
         let s = from_recording(&ev, true, 30);
         assert_eq!(s.iter().map(|s| s.delay).collect::<Vec<_>>(), vec![120, 380, 30]);
-        assert!(from_recording(&ev, false, 30).iter().all(|s| s.delay == 30));
+        // Even timing: short while a key is down, the pause once it's up.
+        assert_eq!(from_recording(&ev, false, 30).iter().map(|s| s.delay).collect::<Vec<_>>(), vec![20, 30, 20]);
+    }
+
+    #[test]
+    fn long_pause_doesnt_hold_keys() {
+        // "aB" with a 1 s pause: keys go down for HOLD_MS, the pause comes between keys.
+        let s = from_text("aB", 1000);
+        let delays: Vec<(u8, bool, u16)> = s.iter().map(|s| (s.code, s.down, s.delay)).collect();
+        assert_eq!(delays, vec![(0x04, true, 20), (0x04, false, 1000), (0xE1, true, 20), (0x05, true, 20), (0x05, false, 20), (0xE1, false, 1000)]);
+        let rec = from_recording(&[(0x04, true, 0), (0x04, false, 5), (0x05, true, 900), (0x05, false, 950)], false, 300);
+        assert_eq!(rec.iter().map(|s| s.delay).collect::<Vec<_>>(), vec![20, 300, 20, 300]);
     }
 
     #[test]

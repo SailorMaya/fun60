@@ -362,7 +362,7 @@ impl Macros {
         let recorded = self.recorded.borrow().clone();
         if let Some(x) = self.edit.borrow_mut().as_mut() {
             match (keep, recorded) {
-                (false, _) => x.steps.iter_mut().for_each(|s| s.delay = pause),
+                (false, _) => macros::even_timing(&mut x.steps, pause),
                 (true, Some(ev)) if ev.len() == x.steps.len() => x.steps = macros::from_recording(&ev, true, pause),
                 // A macro read from the keyboard has no recording to go back to.
                 (true, _) => return,
