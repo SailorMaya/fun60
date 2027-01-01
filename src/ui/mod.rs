@@ -90,7 +90,9 @@ pub fn build(app: &adw::Application) {
     list.add_css_class("navigation-sidebar");
     for (_, title, icon) in PAGES {
         let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        b.append(&gtk::Image::from_icon_name(icon));
+        let img = gtk::Image::from_icon_name(icon);
+        img.set_valign(gtk::Align::Center);
+        b.append(&img);
         b.append(&gtk::Label::new(Some(title)));
         let row = gtk::ListBoxRow::new();
         row.set_child(Some(&b));
