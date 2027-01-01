@@ -6,6 +6,16 @@ A settings app for the **MonsGeek FUN60 (Ultra)** magnetic keyboard on Linux. Th
 
 It talks to the keyboard through the libraries of [monsgeek-akko-linux](https://github.com/echtzeit-solutions/monsgeek-akko-linux), pinned to a tested commit. No background service is needed.
 
+## Screenshots
+
+| Lighting | Key colors |
+|---|---|
+| <img src="screenshots/lighting.png" width="420" alt="Lighting page with a preview of the wave effect on the keyboard"> | <img src="screenshots/colors.png" width="420" alt="Key colors page with WASD painted red in color slot 1"> |
+
+| Actuation | Keymap |
+|---|---|
+| <img src="screenshots/actuation.png" width="420" alt="Actuation page with the actuation point on every key and the all-keys sliders"> | <img src="screenshots/keymap.png" width="420" alt="Keymap page with a macro on the backslash key and the key picker"> |
+
 ## What it does
 
 | Page | What it does |
