@@ -179,6 +179,7 @@ pub fn build(app: &adw::Application) {
         let content = content.clone();
         let title = content_title.clone();
         let actuation = actuation.clone();
+        let macros = macros.clone();
         list.connect_row_selected(move |_, row| {
             let Some(row) = row else { return };
             let (name, t, _) = PAGES[row.index() as usize];
@@ -188,6 +189,9 @@ pub fn build(app: &adw::Application) {
             split.set_show_content(true);
             if name != "actuation" {
                 actuation.stop_live();
+            }
+            if name == "keymap" {
+                macros.ensure_loaded();
             }
         });
     }
@@ -286,6 +290,9 @@ impl Ui {
                 self.keymap.update(&s);
                 self.macros.update(&s);
                 self.settings.update(&s);
+                if self.keymap.page.is_mapped() {
+                    self.macros.ensure_loaded();
+                }
                 self.ctx.syncing.set(false);
                 self.device_label.set_label(&format!("{}\n{}, firmware {}", s.model, s.connection, s.firmware_label()));
                 *self.ctx.snap.borrow_mut() = Some(*s);
@@ -304,6 +311,7 @@ impl Ui {
             Event::Macros(list) => {
                 #[cfg(debug_assertions)]
                 self.self_test_macros(&list);
+                self.keymap.set_macros(&list);
                 self.macros.macros(list);
             }
             Event::Colors { slot, data } => {

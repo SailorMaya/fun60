@@ -524,6 +524,14 @@ impl Macros {
         }
     }
 
+    /// Read the macros if that hasn't happened yet (the Keymap page offers them too).
+    pub fn ensure_loaded(&self) {
+        if !self.loaded.get() && self.ctx.snap.borrow().is_some() {
+            self.loaded.set(true);
+            self.ctx.send_always(Cmd::LoadMacros);
+        }
+    }
+
     pub fn update(&self, s: &Snapshot) {
         self.view.set_key_names(&s.key_names);
         if !self.loaded.get() && self.page.is_mapped() {

@@ -41,6 +41,8 @@ pub struct Keymap {
     reset: gtk::Button,
     note: gtk::Label,
     fn_list: gtk::Label,
+    /// Chips for the macros saved on the keyboard, first in the list.
+    macro_chips: Rc<RefCell<Vec<(String, gtk::Button)>>>,
 }
 
 impl Keymap {
@@ -108,6 +110,7 @@ impl Keymap {
             reset,
             note,
             fn_list,
+            macro_chips: Rc::default(),
         };
         me.fill_actions();
         me.wire();
@@ -155,10 +158,48 @@ impl Keymap {
         }
     }
 
+    /// Offer the saved macros (made on the Macros page) as choices.
+    pub fn set_macros(&self, list: &[crate::device::Macro]) {
+        if list.is_empty() {
+            return; // reading failed; keep what's shown
+        }
+        for (action, b) in self.macro_chips.borrow_mut().drain(..) {
+            self.flow.remove(&b);
+            self.buttons.borrow_mut().remove(&action);
+        }
+        let mut chips = Vec::new();
+        for m in list.iter().filter(|m| !m.steps.is_empty()).rev() {
+            let action = format!("Macro({})", m.slot);
+            let mut label = format!("Macro {}", m.slot as u32 + 1);
+            if let Some(p) = crate::macros::text_preview(&m.steps) {
+                let p: String = p.trim().chars().take(12).collect();
+                label.push_str(&format!(": {p}…"));
+            }
+            let b = gtk::Button::with_label(&label);
+            b.add_css_class("pill");
+            b.add_css_class("action-chip");
+            b.set_tooltip_text(Some("Plays the macro once per press. Hold or toggle playback: put it on the key from the Macros page."));
+            let me = self.clone();
+            let a = action.clone();
+            b.connect_clicked(move |_| {
+                if let Some(&pos) = me.view.selected_positions().first() {
+                    me.ctx.send(Cmd::SetKey { pos, layer: me.layer.get(), action: a.clone() });
+                }
+            });
+            self.flow.prepend(&b);
+            self.buttons.borrow_mut().insert(action.clone(), b.clone());
+            chips.push((action, b));
+        }
+        *self.macro_chips.borrow_mut() = chips;
+        self.filter();
+        self.selection_changed();
+    }
+
     fn filter(&self) {
         let q = self.search.text().to_lowercase();
         for (name, b) in self.buttons.borrow().iter() {
-            b.set_visible(q.is_empty() || name.to_lowercase().contains(&q));
+            let label = b.label().map(|l| l.to_lowercase()).unwrap_or_default();
+            b.set_visible(q.is_empty() || name.to_lowercase().contains(&q) || label.contains(&q));
         }
     }
 
