@@ -22,6 +22,7 @@ pub enum Change {
     SnapTapClear(u8),
     SnapTapPair(u8, u8),
     ColorSlot { slot: u8, data: Vec<u8> },
+    Macro(crate::device::Macro),
     NotRestorable(String),
 }
 
@@ -62,6 +63,8 @@ impl Change {
             Change::SnapTapClear(k) => format!("Remove the Snap-Tap pair with {}", name(*k)),
             Change::SnapTapPair(a, b) => format!("Snap-Tap pair {} + {}", name(*a), name(*b)),
             Change::ColorSlot { slot, .. } => format!("Key colors in slot {}", slot + 1),
+            Change::Macro(m) if m.steps.is_empty() => format!("Delete macro {}", m.slot + 1),
+            Change::Macro(m) => format!("Macro {}: {}", m.slot + 1, crate::macros::describe(&m.steps)),
             Change::NotRestorable(what) => format!("Can't restore: {what}"),
         }
     }
@@ -165,6 +168,16 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
             }
         }
     }
+    if let (Some(b), Some(c)) = (&backup.macros, &cur.macros) {
+        for bm in b {
+            let same = c.iter().find(|m| m.slot == bm.slot).is_some_and(|cm| {
+                cm.steps == bm.steps && (bm.steps.is_empty() || cm.repeat == bm.repeat)
+            });
+            if !same {
+                out.push(Change::Macro(bm.clone()));
+            }
+        }
+    }
     if backup.snaptap.is_some() && cur.snaptap.is_some() {
         // Compare real pairs only; the keyboard also reports junk like "paired with slot 0".
         let mut b_named = backup.clone();
@@ -204,6 +217,18 @@ mod tests {
         b.colors = Some(vec![vec![0; 6], vec![2; 6]]);
         // Empty stays empty however it reads; only slot 2 differs.
         assert_eq!(plan(&s, &b), vec![Change::ColorSlot { slot: 1, data: vec![2; 6] }]);
+    }
+
+    #[test]
+    fn macros_compare_steps() {
+        use crate::device::{Macro, MacroStep};
+        let step = MacroStep { code: 4, down: true, delay: 30 };
+        let mut s = snap();
+        // An empty slot's repeat count doesn't matter.
+        s.macros = Some(vec![Macro { slot: 0, repeat: 0, steps: vec![] }, Macro { slot: 1, repeat: 1, steps: vec![step] }]);
+        let mut b = s.clone();
+        b.macros = Some(vec![Macro { slot: 0, repeat: 7, steps: vec![] }, Macro { slot: 1, repeat: 2, steps: vec![step] }]);
+        assert_eq!(plan(&s, &b), vec![Change::Macro(Macro { slot: 1, repeat: 2, steps: vec![step] })]);
     }
 
     #[test]

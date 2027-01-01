@@ -237,6 +237,9 @@ pub struct Snapshot {
     /// The 5 stored color slots; only read for backups and restores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<Vec<Vec<u8>>>,
+    /// The 50 macro slots; only read for backups and restores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macros: Option<Vec<Macro>>,
 }
 
 impl Snapshot {
@@ -515,6 +518,7 @@ impl Worker {
             keymap,
             snaptap: kb.get_snaptap_binds().ok(),
             colors: None,
+            macros: None,
         })
     }
 
@@ -712,10 +716,8 @@ impl Worker {
             }
             Cmd::PlanRestore(backup) => {
                 self.refresh()?;
-                let mut cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
-                if backup.colors.is_some() {
-                    cur.colors = self.read_colors().ok();
-                }
+                let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+                let cur = self.with_extras(cur, &backup);
                 let changes = crate::restore::plan(&cur, &backup).into_iter().map(|c| c.describe(&cur)).collect();
                 self.send(Event::RestorePlan { changes, backup });
                 Ok(())
@@ -800,10 +802,8 @@ impl Worker {
             }
         }
         self.refresh()?;
-        let mut cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
-        if backup.colors.is_some() {
-            cur.colors = self.read_colors().ok();
-        }
+        let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+        let cur = self.with_extras(cur, backup);
         let changes = crate::restore::plan(&cur, backup);
         let total = changes.len();
         let mut failed = Vec::new();
@@ -845,6 +845,11 @@ impl Worker {
                     Change::SnapTapClear(k) => kb.clear_snaptap(*k)?,
                     Change::SnapTapPair(a, b) => kb.set_snaptap_pair(*a, *b)?,
                     Change::ColorSlot { slot, data } => kb.upload_userpic(*slot, data)?,
+                    Change::Macro(m) => {
+                        let slot = monsgeek_transport::protocol::MacroSlot::try_from(m.slot).map_err(|_| anyhow!("bad macro slot"))?;
+                        let events: Vec<(u8, bool, u16)> = m.steps.iter().map(|s| (s.code, s.down, s.delay)).collect();
+                        kb.set_macro(slot, &events, m.repeat)?;
+                    }
                     Change::NotRestorable(_) => return Err(anyhow!("can't be restored by this app")),
                 }
                 Ok(())
@@ -858,10 +863,8 @@ impl Worker {
         }
         std::thread::sleep(MAGNETISM_SETTLE);
         self.refresh()?;
-        let mut now = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
-        if backup.colors.is_some() {
-            now.colors = self.read_colors().ok();
-        }
+        let now = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+        let now = self.with_extras(now, backup);
         let left = crate::restore::plan(&now, backup)
             .into_iter()
             .filter(|c| !matches!(c, Change::NotRestorable(_)))
@@ -913,6 +916,21 @@ impl Worker {
         })
     }
 
+    fn read_macros(&self) -> Result<Vec<Macro>> {
+        (0..MACRO_SLOTS).map(|s| self.read_macro(s)).collect()
+    }
+
+    /// The extras (colors, macros) that normal snapshots leave out, when `backup` has them.
+    fn with_extras(&self, mut cur: Snapshot, backup: &Snapshot) -> Snapshot {
+        if backup.colors.is_some() {
+            cur.colors = self.read_colors().ok();
+        }
+        if backup.macros.is_some() {
+            cur.macros = self.read_macros().ok();
+        }
+        cur
+    }
+
     fn read_colors(&self) -> Result<Vec<Vec<u8>>> {
         let kb = self.kb()?;
         (0..COLOR_SLOTS).map(|s| Ok(kb.download_userpic(s)?)).collect()
@@ -925,6 +943,7 @@ impl Worker {
                 _ => self.read_snapshot()?,
             };
             snap.colors = self.read_colors().ok();
+            snap.macros = self.read_macros().ok();
             let dir = backup_dir();
             std::fs::create_dir_all(&dir)?;
             let now = gtk::glib::DateTime::now_local()?;
