@@ -69,14 +69,14 @@ impl Keymap {
 
         let view = KeyboardView::new(false);
         let hint = gtk::Label::new(Some(
-            "Click a key, then pick what it should do. Pink text shows keys that don't do what their keycap says.",
+            "Click a key, then pick what it should do. Pink text shows keys that are changed from their default.",
         ));
         let kg = adw::PreferencesGroup::new();
         kg.add(&keyboard_card(&view, &hint));
         page.add(&kg);
 
         let sel_group = adw::PreferencesGroup::builder().title("Pick a key").build();
-        let reset = gtk::Button::builder().label("Back to the keycap").valign(gtk::Align::Center).build();
+        let reset = gtk::Button::builder().label("Back to default").valign(gtk::Align::Center).build();
         reset.add_css_class("pill");
         sel_group.set_header_suffix(Some(&reset));
         let note = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).build();

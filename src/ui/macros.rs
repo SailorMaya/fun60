@@ -135,7 +135,7 @@ impl Macros {
 
         let assign = adw::PreferencesGroup::builder()
             .title("Put it on a key")
-            .description("Keys with a macro show it on the Keymap page, where “Back to the keycap” takes it off again.")
+            .description("Keys with a macro show it on the Keymap page, where “Back to default” takes it off again.")
             .visible(false)
             .build();
         let layers = toggle_group(&[("base".into(), "Base layer".into()), ("fn".into(), "Fn layer".into())]);

@@ -15,7 +15,7 @@ pinned to a tested commit in `Cargo.toml`. No background server is needed.
 | Key colors | paint keys and save them in one of the 5 color slots, show a slot |
 | Actuation | actuation, release and Rapid Trigger (on/off and both distances) for all keys or per key, live key travel |
 | Snap-Tap | pair keys so only the last pressed of the two counts |
-| Keymap | base and Fn layer, any key, media or firmware action; any key can be Fn (and the Fn key something else); back to the keycap |
+| Keymap | base and Fn layer, any key, media or firmware action; any key can be Fn (and the Fn key something else); back to default |
 | Macros | record keys or type text, 50 slots, put a macro on a key |
 | Settings | debounce, Windows/macOS mode, WASD swap, anti-mistouch, RT stability, sleep timers, factory reset, updates |
 
