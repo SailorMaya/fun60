@@ -40,12 +40,12 @@ Not in the app: Dynamic Keystroke (DKS), and firmware updates (left out on purpo
 ## Requirements
 
 - A MonsGeek FUN60 or FUN60 Ultra, over the USB cable. Tested on a FUN60 Ultra with firmware v306.
-- Rust (cargo), GTK 4, libadwaita, hidapi, protobuf (`protoc`), alsa-lib, PipeWire, libpulse and clang to build
+- Rust (cargo), GTK 4, libadwaita, protobuf (`protoc`), PipeWire, libpulse and clang to build. PipeWire and libpulse are only needed to link the driver library (its audio and screen features, which fun60 doesn't use); the finished app doesn't load them.
 
 Arch:
 
 ```sh
-sudo pacman -S rust gtk4 libadwaita hidapi protobuf alsa-lib pipewire libpulse clang
+sudo pacman -S rust gtk4 libadwaita protobuf pipewire libpulse clang
 ```
 
 Your user also needs access to the keyboard's hidraw devices (vendor ID 3151). A udev rule like this one in `/etc/udev/rules.d/70-monsgeek.rules` gives it to the logged-in user:
