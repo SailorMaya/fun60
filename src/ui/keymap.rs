@@ -170,7 +170,7 @@ impl Keymap {
         let mut chips = Vec::new();
         for m in list.iter().filter(|m| !m.steps.is_empty()).rev() {
             let action = format!("Macro({})", m.slot);
-            let mut label = format!("Macro {}", m.slot as u32 + 1);
+            let mut label = crate::device::macro_label(m.slot);
             if let Some(p) = crate::macros::text_preview(&m.steps) {
                 let p: String = p.trim().chars().take(12).collect();
                 label.push_str(&format!(": {p}…"));
@@ -347,7 +347,7 @@ fn friendly(a: &str) -> String {
                 2 => ", repeats while held",
                 _ => "",
             };
-            format!("Macro {}{how}", index as u32 + 1)
+            format!("{}{how}", crate::device::macro_label(index))
         }
         _ => a.to_string(),
     }
@@ -355,7 +355,7 @@ fn friendly(a: &str) -> String {
 
 fn short(a: &str) -> String {
     if let Ok(iot_driver::key_action::KeyAction::Macro { index, .. }) = a.parse() {
-        return format!("Macro {}", index as u32 + 1);
+        return crate::device::macro_label(index);
     }
     let s = a
         .replace("Volume ", "Vol ")

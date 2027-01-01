@@ -16,7 +16,7 @@ pinned to a tested commit in `Cargo.toml`. No background server is needed.
 | Actuation | actuation, release and Rapid Trigger (on/off and both distances) for all keys or per key, live key travel |
 | Snap-Tap | pair keys so only the last pressed of the two counts |
 | Keymap | base and Fn layer, any key, media or firmware action; any key can be Fn (and the Fn key something else); back to default |
-| Macros | record keys or type text, 50 slots, put a macro on a key |
+| Macros | record keys or type text, 8 macros, put a macro on a key |
 | Settings | debounce, Windows/macOS mode, WASD swap, anti-mistouch, RT stability, sleep timers, factory reset, updates; interface size (80–200%) |
 
 Every write is read back from the keyboard; the app says when a value didn't stick.
@@ -25,7 +25,7 @@ At least one key always stays Fn: a change that would leave none is refused, so 
 (profiles, Bluetooth, lighting keys) can't be lost. Restore keeps that rule too.
 
 Backups (automatic once a day, or "Back up now") go to `~/.local/share/fun60/backups/`
-and include the key tables, the 5 color slots and the 50 macros. Restore compares a
+and include the key tables, the 5 color slots and the 8 macros. Restore compares a
 backup with the keyboard, lists every difference and writes only those. A factory
 reset makes a backup first.
 

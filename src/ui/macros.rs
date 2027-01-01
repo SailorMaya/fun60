@@ -1,4 +1,4 @@
-//! Macros: 50 slots on the keyboard, each a list of key steps, put on a key through the keymap.
+//! Macros: 8 slots on the keyboard (see device::MACRO_SLOTS), each a list of key steps, put on a key through the keymap.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use adw::prelude::*;
 
 use super::Ctx;
 use super::widgets::{keyboard_card, toggle_group};
-use crate::device::{Cmd, KeyLayer, MACRO_SLOTS, Macro, Snapshot};
+use crate::device::{Cmd, KeyLayer, MACRO_SLOTS, Macro, Snapshot, macro_label};
 use crate::keyboard_view::KeyboardView;
 use crate::macros;
 
@@ -61,7 +61,7 @@ impl Macros {
 
         let list = adw::PreferencesGroup::builder()
             .title("Macros")
-            .description("A macro plays a series of keys from one key press. The keyboard stores 50.")
+            .description("A macro plays a series of keys from one key press. This app keeps 8 on the keyboard.")
             .build();
         let new_btn = gtk::Button::builder().label("New macro").valign(gtk::Align::Center).build();
         new_btn.add_css_class("pill");
@@ -211,7 +211,7 @@ impl Macros {
             let free = m.all.borrow().iter().find(|x| x.steps.is_empty()).map(|x| x.slot);
             match free {
                 Some(slot) => m.open(Macro { slot, repeat: 1, steps: Vec::new() }),
-                None => m.ctx.toast("All 50 macro slots are in use"),
+                None => m.ctx.toast("All 8 macro slots are in use"),
             }
         });
         let m = self.clone();
@@ -248,7 +248,7 @@ impl Macros {
             let Some(slot) = m.edit.borrow().as_ref().map(|x| x.slot) else { return };
             let used = m.keys_using(slot);
             let dialog = adw::AlertDialog::builder()
-                .heading(format!("Delete macro {}?", slot + 1))
+                .heading(format!("Delete {}?", macro_label(slot)))
                 .body(if used.is_empty() {
                     "It isn't on any key.".to_string()
                 } else {
@@ -361,7 +361,7 @@ impl Macros {
 
     fn refresh_editor(&self) {
         let Some(x) = self.edit.borrow().clone() else { return };
-        self.editor.set_title(&format!("Macro {}", x.slot + 1));
+        self.editor.set_title(&macro_label(x.slot));
         let mut text = macros::describe(&x.steps);
         if !x.steps.is_empty() && !macros::balanced(&x.steps) {
             text.push_str("\n\nSome keys are never let go; the computer would see them held down.");
@@ -459,7 +459,7 @@ impl Macros {
             }
             sub.push_str(&if keys.is_empty() { " · not on a key".to_string() } else { format!(" · on {}", keys.join(", ")) });
             let r = adw::ActionRow::builder()
-                .title(format!("Macro {}", x.slot + 1))
+                .title(macro_label(x.slot))
                 .subtitle(gtk::glib::markup_escape_text(&sub).as_str())
                 .activatable(true)
                 .build();
@@ -488,7 +488,7 @@ impl Macros {
         let before = open.and_then(|s| self.stored(s));
         {
             let mut all = self.all.borrow_mut();
-            if got.len() == MACRO_SLOTS as usize {
+            if got.len() == MACRO_SLOTS.len() {
                 *all = got.clone();
             } else {
                 for x in &got {
@@ -502,7 +502,7 @@ impl Macros {
         // The open macro was saved, deleted or restored: show what the keyboard has now.
         if let Some(slot) = open {
             let changed = self.stored(slot) != before;
-            if got.iter().any(|x| x.slot == slot) && (got.len() < MACRO_SLOTS as usize || changed) {
+            if got.iter().any(|x| x.slot == slot) && (got.len() < MACRO_SLOTS.len() || changed) {
                 let now = self.stored(slot).unwrap_or_default();
                 if now.steps.is_empty() {
                     *self.edit.borrow_mut() = None;
@@ -516,7 +516,7 @@ impl Macros {
         }
         self.refresh_list();
         #[cfg(debug_assertions)]
-        if got.len() == MACRO_SLOTS as usize {
+        if got.len() == MACRO_SLOTS.len() {
             // FUN60_OPEN_MACRO=<slot>: open that macro right away (for screenshots).
             if let Some(x) = std::env::var("FUN60_OPEN_MACRO").ok().and_then(|v| v.parse::<u8>().ok()).and_then(|s| self.stored(s)) {
                 self.open(x);

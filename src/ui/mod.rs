@@ -392,6 +392,14 @@ impl Ui {
                 }
             }
             "backup" => self.ctx.send_always(Cmd::Backup),
+            "macro2" => {
+                // Macro 2 (slot 2) must be empty: save "hi", check it reads back, delete it.
+                use crate::device::{Macro, MacroStep};
+                let steps = [(0x0B, true), (0x0B, false), (0x0C, true), (0x0C, false)].iter().map(|&(code, down)| MacroStep { code, down, delay: 30 }).collect();
+                eprintln!("self-test: save 'hi' as Macro 2, then delete it");
+                self.ctx.send_always(Cmd::SaveMacro(Macro { slot: 2, repeat: 3, steps }));
+                self.ctx.send_always(Cmd::SaveMacro(Macro { slot: 2, repeat: 0, steps: Vec::new() }));
+            }
             "otherprofile" => {
                 // Preview (no restore) of this state as if it were a backup of the next
                 // profile: it is compared with that profile, and the keyboard ends on this one.
@@ -504,7 +512,7 @@ impl Ui {
                     self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
                 }
             }
-            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, showcolors, macros, rtkey, fnremap, restore, otherprofile, backup, plan)"),
+            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, showcolors, macros, rtkey, fnremap, restore, otherprofile, macro2, backup, plan)"),
         }
         // colors and macros write once their data has arrived; they ping from there.
         if !matches!(mode.as_str(), "colors" | "macros") {

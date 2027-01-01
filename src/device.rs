@@ -143,7 +143,24 @@ pub struct Macro {
     pub steps: Vec<MacroStep>,
 }
 
-pub const MACRO_SLOTS: u8 = monsgeek_transport::protocol::MacroSlot::COUNT;
+/// Macro slots this app uses. The firmware saves 16 slots (saving to slot 16 or
+/// higher overflows a buffer on the keyboard), and GET_MACRO reads slot N from where
+/// slot 2N is saved (it steps 512 bytes per slot, saving and playback step 256), so
+/// only even slots can be read back. See the driver's docs/bugs/get_macro_stride_bug.txt.
+pub const MACRO_SLOTS: [u8; 8] = [0, 2, 4, 6, 8, 10, 12, 14];
+
+/// How `Snapshot::macros` was read: MACRO_FORMAT reads each slot where it is saved;
+/// older backups (0) read 50 slots with the firmware's doubled stride, so only their
+/// slot 0 is right.
+pub const MACRO_FORMAT: u8 = 2;
+
+/// "Macro 3" for slot 4: macros are numbered 1-8 over the usable slots.
+pub fn macro_label(slot: u8) -> String {
+    match MACRO_SLOTS.iter().position(|&s| s == slot) {
+        Some(i) => format!("Macro {}", i + 1),
+        None => format!("Macro slot {slot}"),
+    }
+}
 
 /// LED mode that shows a stored per-key color slot.
 pub const MODE_OWN_COLORS: u8 = 13;
@@ -311,9 +328,12 @@ pub struct Snapshot {
     /// The 5 stored color slots; only read for backups and restores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<Vec<Vec<u8>>>,
-    /// The 50 macro slots; only read for backups and restores.
+    /// The macro slots (MACRO_SLOTS); only read for backups and restores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macros: Option<Vec<Macro>>,
+    /// See MACRO_FORMAT.
+    #[serde(default)]
+    pub macro_format: u8,
 }
 
 impl Snapshot {
@@ -815,6 +835,7 @@ impl Worker {
             snaptap: kb.get_snaptap_binds().ok(),
             colors: None,
             macros: None,
+            macro_format: MACRO_FORMAT,
         })
     }
 
@@ -856,8 +877,8 @@ impl Worker {
             }
             Cmd::LoadMacros => {
                 let mut out = Vec::new();
-                for slot in 0..MACRO_SLOTS {
-                    self.send(Event::Progress(format!("Reading macro {}/{MACRO_SLOTS}…", slot + 1)));
+                for (i, &slot) in MACRO_SLOTS.iter().enumerate() {
+                    self.send(Event::Progress(format!("Reading macro {}/{}…", i + 1, MACRO_SLOTS.len())));
                     match self.read_macro(slot) {
                         Ok(m) => out.push(m),
                         Err(e) => {
@@ -873,21 +894,32 @@ impl Worker {
                 Ok(())
             }
             Cmd::SaveMacro(m) => {
+                // Never write slot 16 or higher: that overflows a buffer on the keyboard.
+                if !MACRO_SLOTS.contains(&m.slot) {
+                    return Err(anyhow!("macro slot {} isn't used by this app", m.slot));
+                }
                 let slot = monsgeek_transport::protocol::MacroSlot::try_from(m.slot).map_err(|_| anyhow!("bad macro slot"))?;
                 let events: Vec<(u8, bool, u16)> = m.steps.iter().map(|s| (s.code, s.down, s.delay)).collect();
+                let debug = std::env::var_os("FUN60_DEBUG").is_some();
+                if debug {
+                    eprintln!("macro-save: slot {} repeat {} events {events:?}", m.slot, m.repeat);
+                }
                 self.kb()?.set_macro(slot, &events, m.repeat)?;
                 std::thread::sleep(Duration::from_millis(100));
                 let back = self.read_macro(m.slot)?;
+                if debug {
+                    eprintln!("macro-save: read back repeat {} steps {:?}", back.repeat, back.steps.iter().map(|s| (s.code, s.down, s.delay)).collect::<Vec<_>>());
+                }
                 let same = back.steps == m.steps && (m.steps.is_empty() || back.repeat == m.repeat);
                 if same {
                     self.send(Event::Saved(if m.steps.is_empty() {
-                        format!("Macro {} deleted", m.slot + 1)
+                        format!("{} deleted", macro_label(m.slot))
                     } else {
-                        format!("Macro {} saved on the keyboard", m.slot + 1)
+                        format!("{} saved on the keyboard", macro_label(m.slot))
                     }));
                 } else {
                     eprintln!("fun60: macro {} wrote {m:?}, read {back:?}", m.slot);
-                    self.send(Event::Error(format!("Macro {} reads back different", m.slot + 1)));
+                    self.send(Event::Error(format!("{} reads back different", macro_label(m.slot))));
                 }
                 self.send(Event::Macros(vec![back]));
                 Ok(())
@@ -1212,6 +1244,9 @@ impl Worker {
                     Change::SnapTapPair(a, b) => kb.set_snaptap_pair(*a, *b)?,
                     Change::ColorSlot { slot, data } => kb.upload_userpic(*slot, data)?,
                     Change::Macro(m) => {
+                        if !MACRO_SLOTS.contains(&m.slot) {
+                            return Err(anyhow!("macro slot {} isn't used by this app", m.slot));
+                        }
                         let slot = monsgeek_transport::protocol::MacroSlot::try_from(m.slot).map_err(|_| anyhow!("bad macro slot"))?;
                         let events: Vec<(u8, bool, u16)> = m.steps.iter().map(|s| (s.code, s.down, s.delay)).collect();
                         kb.set_macro(slot, &events, m.repeat)?;
@@ -1397,7 +1432,11 @@ impl Worker {
     }
 
     fn read_macro(&self, slot: u8) -> Result<Macro> {
-        let s = monsgeek_transport::protocol::MacroSlot::try_from(slot).map_err(|_| anyhow!("bad macro slot"))?;
+        if !MACRO_SLOTS.contains(&slot) {
+            return Err(anyhow!("macro slot {slot} can't be read back"));
+        }
+        // The firmware reads index N from where slot 2N is saved.
+        let s = monsgeek_transport::protocol::MacroSlot::try_from(slot / 2).map_err(|_| anyhow!("bad macro slot"))?;
         let raw = self.kb()?.get_macro(s)?;
         let (repeat, events) = monsgeek_keyboard::parse_macro_events(&raw);
         Ok(Macro {
@@ -1408,7 +1447,7 @@ impl Worker {
     }
 
     fn read_macros(&self) -> Result<Vec<Macro>> {
-        (0..MACRO_SLOTS).map(|s| self.read_macro(s)).collect()
+        MACRO_SLOTS.iter().map(|&s| self.read_macro(s)).collect()
     }
 
     /// The extras (colors, macros) that normal snapshots leave out, when `backup` has them.
@@ -1418,6 +1457,7 @@ impl Worker {
         }
         if backup.macros.is_some() {
             cur.macros = self.read_macros().ok();
+            cur.macro_format = MACRO_FORMAT;
         }
         cur
     }
@@ -1457,9 +1497,11 @@ impl Worker {
         if automatic {
             snap.colors = self.read_colors().ok();
             snap.macros = self.read_macros().ok();
+            snap.macro_format = MACRO_FORMAT;
         } else {
             snap.colors = Some(self.read_colors().context("reading the color slots")?);
             snap.macros = Some(self.read_macros().context("reading the macros")?);
+            snap.macro_format = MACRO_FORMAT;
         }
         let path = dir.join(format!("{}.json", now.format("%Y-%m-%d_%H%M%S")?));
         std::fs::write(&path, serde_json::to_string_pretty(&snap)?)?;

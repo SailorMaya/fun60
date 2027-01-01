@@ -71,8 +71,8 @@ impl Change {
             Change::SnapTapClear(k) => format!("Remove the Snap-Tap pair with {}", name(*k)),
             Change::SnapTapPair(a, b) => format!("Snap-Tap pair {} + {}", name(*a), name(*b)),
             Change::ColorSlot { slot, .. } => format!("Key colors in slot {}", slot + 1),
-            Change::Macro(m) if m.steps.is_empty() => format!("Delete macro {}", m.slot + 1),
-            Change::Macro(m) => format!("Macro {}: {}", m.slot + 1, crate::macros::describe(&m.steps)),
+            Change::Macro(m) if m.steps.is_empty() => format!("Delete {}", crate::device::macro_label(m.slot)),
+            Change::Macro(m) => format!("{}: {}", crate::device::macro_label(m.slot), crate::macros::describe(&m.steps)),
             Change::NotRestorable(what) => format!("Can't restore: {what}"),
         }
     }
@@ -183,7 +183,14 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
         }
     }
     if let (Some(b), Some(c)) = (&backup.macros, &cur.macros) {
-        for bm in b {
+        use crate::device::{MACRO_FORMAT, MACRO_SLOTS};
+        // Older backups read macros at the wrong places; only their slot 0 is right.
+        let old = backup.macro_format != MACRO_FORMAT;
+        let usable = |slot: u8| if old { slot == 0 } else { MACRO_SLOTS.contains(&slot) };
+        if old && b.iter().any(|m| m.slot != 0 && !m.steps.is_empty()) {
+            out.push(Change::NotRestorable("macros other than macro 1 (this backup read them from the wrong places)".into()));
+        }
+        for bm in b.iter().filter(|m| usable(m.slot)) {
             let same = c.iter().find(|m| m.slot == bm.slot).is_some_and(|cm| {
                 cm.steps == bm.steps && (bm.steps.is_empty() || cm.repeat == bm.repeat)
             });
@@ -238,11 +245,28 @@ mod tests {
         use crate::device::{Macro, MacroStep};
         let step = MacroStep { code: 4, down: true, delay: 30 };
         let mut s = snap();
+        s.macro_format = crate::device::MACRO_FORMAT;
         // An empty slot's repeat count doesn't matter.
-        s.macros = Some(vec![Macro { slot: 0, repeat: 0, steps: vec![] }, Macro { slot: 1, repeat: 1, steps: vec![step] }]);
+        s.macros = Some(vec![Macro { slot: 0, repeat: 0, steps: vec![] }, Macro { slot: 2, repeat: 1, steps: vec![step] }]);
         let mut b = s.clone();
-        b.macros = Some(vec![Macro { slot: 0, repeat: 7, steps: vec![] }, Macro { slot: 1, repeat: 2, steps: vec![step] }]);
-        assert_eq!(plan(&s, &b), vec![Change::Macro(Macro { slot: 1, repeat: 2, steps: vec![step] })]);
+        b.macros = Some(vec![Macro { slot: 0, repeat: 7, steps: vec![] }, Macro { slot: 2, repeat: 2, steps: vec![step] }]);
+        assert_eq!(plan(&s, &b), vec![Change::Macro(Macro { slot: 2, repeat: 2, steps: vec![step] })]);
+    }
+
+    #[test]
+    fn old_backups_restore_only_macro_1() {
+        use crate::device::{Macro, MacroStep};
+        let step = MacroStep { code: 4, down: true, delay: 30 };
+        let mut s = snap();
+        s.macros = Some(vec![Macro { slot: 0, repeat: 1, steps: vec![] }]);
+        let mut b = s.clone();
+        b.macro_format = 0;
+        // Slot 20 must never be written (it would overflow a buffer on the keyboard).
+        b.macros = Some(vec![Macro { slot: 0, repeat: 1, steps: vec![step] }, Macro { slot: 20, repeat: 1, steps: vec![step] }]);
+        let p = plan(&s, &b);
+        assert!(p.contains(&Change::Macro(Macro { slot: 0, repeat: 1, steps: vec![step] })));
+        assert!(!p.iter().any(|c| matches!(c, Change::Macro(m) if m.slot != 0)));
+        assert!(p.iter().any(|c| matches!(c, Change::NotRestorable(_))));
     }
 
     #[test]
