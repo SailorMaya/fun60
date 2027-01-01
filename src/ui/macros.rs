@@ -21,6 +21,8 @@ pub struct Macros {
     ctx: Rc<Ctx>,
     all: Rc<RefCell<Vec<Macro>>>,
     loaded: Rc<Cell<bool>>,
+    /// The open macro's last recording (key, down, ms), so its timing can be switched back on.
+    recorded: Rc<RefCell<Option<Vec<(u8, bool, u64)>>>>,
     /// The last read failed.
     failed: Rc<Cell<bool>>,
     list: adw::PreferencesGroup,
@@ -170,6 +172,7 @@ impl Macros {
             ctx,
             all: Rc::default(),
             loaded: Rc::default(),
+            recorded: Rc::default(),
             failed: Rc::default(),
             list,
             list_rows: Rc::default(),
@@ -228,8 +231,14 @@ impl Macros {
             if let Some(x) = m.edit.borrow_mut().as_mut() {
                 x.steps = steps;
             }
+            *m.recorded.borrow_mut() = None;
             m.refresh_editor();
         });
+        // Timing options apply to the open macro right away, not only to the next recording.
+        let m = self.clone();
+        self.keep_timing.connect_active_notify(move |_| m.retime());
+        let m = self.clone();
+        self.delay.connect_value_notify(move |_| m.retime());
         let m = self.clone();
         self.repeat.connect_value_notify(move |r| {
             if let Some(x) = m.edit.borrow_mut().as_mut() {
@@ -330,6 +339,7 @@ impl Macros {
             if let Some(x) = self.edit.borrow_mut().as_mut() {
                 x.steps = steps;
             }
+            *self.recorded.borrow_mut() = Some(r.events.clone());
         }
         self.refresh_editor();
     }
@@ -345,8 +355,27 @@ impl Macros {
         }
     }
 
+    /// Re-time the open macro: the same pause everywhere, or its recorded timing.
+    fn retime(&self) {
+        let pause = self.delay.value() as u16;
+        let keep = self.keep_timing.is_active();
+        let recorded = self.recorded.borrow().clone();
+        if let Some(x) = self.edit.borrow_mut().as_mut() {
+            match (keep, recorded) {
+                (false, _) => x.steps.iter_mut().for_each(|s| s.delay = pause),
+                (true, Some(ev)) if ev.len() == x.steps.len() => x.steps = macros::from_recording(&ev, true, pause),
+                // A macro read from the keyboard has no recording to go back to.
+                (true, _) => return,
+            }
+        } else {
+            return;
+        }
+        self.refresh_editor();
+    }
+
     fn open(&self, x: Macro) {
         self.record.set_active(false);
+        *self.recorded.borrow_mut() = None;
         self.repeat.set_value(x.repeat.max(1) as f64);
         self.text.set_text("");
         *self.edit.borrow_mut() = Some(x);
