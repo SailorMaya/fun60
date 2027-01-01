@@ -311,6 +311,7 @@ impl Ui {
     /// FUN60_SELFTEST=sleep only the sleep timers
     /// FUN60_SELFTEST=snaptap pair Z + X, then remove the pair
     /// FUN60_SELFTEST=colors  save color slot 0 back unchanged
+    /// FUN60_SELFTEST=backup  make a backup (no writes to the keyboard)
     /// FUN60_SELFTEST=plan  no writes: restore plans for the current state and every backup
     /// Anything else does nothing.
     fn self_test(&self, s: &Snapshot) {
@@ -341,6 +342,7 @@ impl Ui {
                     }
                 }
             }
+            "backup" => self.ctx.send_always(Cmd::Backup),
             "colors" => eprintln!("self-test: colors: waiting for slot 0, then saving it back unchanged"),
             "sleep" => {
                 if let Some(sl) = s.sleep {
@@ -388,7 +390,7 @@ impl Ui {
                     self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
                 }
             }
-            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, plan)"),
+            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, backup, plan)"),
         }
     }
 }

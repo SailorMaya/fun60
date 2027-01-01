@@ -208,6 +208,9 @@ pub struct Snapshot {
     /// Snap-Tap partner per matrix position (0xFF = none).
     #[serde(default)]
     pub snaptap: Option<Vec<u8>>,
+    /// The 5 stored color slots; only read for backups and restores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<Vec<Vec<u8>>>,
 }
 
 impl Snapshot {
@@ -485,6 +488,7 @@ impl Worker {
             battery: if kb.is_dongle() { kb.get_battery().ok().map(|b| b.level) } else { None },
             keymap,
             snaptap: kb.get_snaptap_binds().ok(),
+            colors: None,
         })
     }
 
@@ -652,7 +656,10 @@ impl Worker {
             }
             Cmd::PlanRestore(backup) => {
                 self.refresh()?;
-                let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+                let mut cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+                if backup.colors.is_some() {
+                    cur.colors = self.read_colors().ok();
+                }
                 let changes = crate::restore::plan(&cur, &backup).into_iter().map(|c| c.describe(&cur)).collect();
                 self.send(Event::RestorePlan { changes, backup });
                 Ok(())
@@ -737,7 +744,10 @@ impl Worker {
             }
         }
         self.refresh()?;
-        let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+        let mut cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+        if backup.colors.is_some() {
+            cur.colors = self.read_colors().ok();
+        }
         let changes = crate::restore::plan(&cur, backup);
         let total = changes.len();
         let mut failed = Vec::new();
@@ -778,6 +788,7 @@ impl Worker {
                     }
                     Change::SnapTapClear(k) => kb.clear_snaptap(*k)?,
                     Change::SnapTapPair(a, b) => kb.set_snaptap_pair(*a, *b)?,
+                    Change::ColorSlot { slot, data } => kb.upload_userpic(*slot, data)?,
                     Change::NotRestorable(_) => return Err(anyhow!("can't be restored by this app")),
                 }
                 Ok(())
@@ -791,7 +802,10 @@ impl Worker {
         }
         std::thread::sleep(MAGNETISM_SETTLE);
         self.refresh()?;
-        let now = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+        let mut now = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+        if backup.colors.is_some() {
+            now.colors = self.read_colors().ok();
+        }
         let left = crate::restore::plan(&now, backup)
             .into_iter()
             .filter(|c| !matches!(c, Change::NotRestorable(_)))
@@ -832,12 +846,18 @@ impl Worker {
         }
     }
 
+    fn read_colors(&self) -> Result<Vec<Vec<u8>>> {
+        let kb = self.kb()?;
+        (0..COLOR_SLOTS).map(|s| Ok(kb.download_userpic(s)?)).collect()
+    }
+
     fn backup(&mut self, automatic: bool) {
         let result = (|| -> Result<PathBuf> {
-            let snap = match (&self.snap, automatic) {
+            let mut snap = match (&self.snap, automatic) {
                 (Some(s), true) => s.clone(),
                 _ => self.read_snapshot()?,
             };
+            snap.colors = self.read_colors().ok();
             let dir = backup_dir();
             std::fs::create_dir_all(&dir)?;
             let now = gtk::glib::DateTime::now_local()?;

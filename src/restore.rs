@@ -21,6 +21,7 @@ pub enum Change {
     Key { pos: u8, layer: KeyLayer, raw: [u8; 4] },
     SnapTapClear(u8),
     SnapTapPair(u8, u8),
+    ColorSlot { slot: u8, data: Vec<u8> },
     NotRestorable(String),
 }
 
@@ -60,6 +61,7 @@ impl Change {
             }
             Change::SnapTapClear(k) => format!("Remove the Snap-Tap pair with {}", name(*k)),
             Change::SnapTapPair(a, b) => format!("Snap-Tap pair {} + {}", name(*a), name(*b)),
+            Change::ColorSlot { slot, .. } => format!("Key colors in slot {}", slot + 1),
             Change::NotRestorable(what) => format!("Can't restore: {what}"),
         }
     }
@@ -154,6 +156,15 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
         }
     }
 
+    if let (Some(b), Some(c)) = (&backup.colors, &cur.colors) {
+        // Empty slots read as all 0xFF or all 0; both mean "nothing stored".
+        let empty = |d: &Vec<u8>| d.iter().all(|&v| v == 0xFF) || d.iter().all(|&v| v == 0);
+        for (slot, (bd, cd)) in b.iter().zip(c).enumerate() {
+            if bd != cd && !(empty(bd) && empty(cd)) {
+                out.push(Change::ColorSlot { slot: slot as u8, data: bd.clone() });
+            }
+        }
+    }
     if backup.snaptap.is_some() && cur.snaptap.is_some() {
         // Compare real pairs only; the keyboard also reports junk like "paired with slot 0".
         let mut b_named = backup.clone();
@@ -183,6 +194,16 @@ mod tests {
     fn identical_means_nothing_to_write() {
         let s = snap();
         assert!(plan(&s, &s.clone()).is_empty());
+    }
+
+    #[test]
+    fn color_slots() {
+        let mut s = snap();
+        s.colors = Some(vec![vec![0xFF; 6], vec![1; 6]]);
+        let mut b = s.clone();
+        b.colors = Some(vec![vec![0; 6], vec![2; 6]]);
+        // Empty stays empty however it reads; only slot 2 differs.
+        assert_eq!(plan(&s, &b), vec![Change::ColorSlot { slot: 1, data: vec![2; 6] }]);
     }
 
     #[test]
