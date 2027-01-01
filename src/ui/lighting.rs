@@ -1,0 +1,179 @@
+use std::rc::Rc;
+
+use adw::prelude::*;
+
+use super::widgets::{keyboard_card, scale_row};
+use super::{Ctx, Debounce};
+use crate::device::{Cmd, Led, Snapshot};
+use crate::keyboard_view::KeyboardView;
+
+/// Effects that run on the keyboard by themselves. Music, screen sync and
+/// per-key pictures need the PC to stream data, so they are left out for now.
+const MODES: [(u8, &str); 21] = [
+    (0, "Off"),
+    (1, "Constant"),
+    (2, "Breathing"),
+    (3, "Neon"),
+    (4, "Wave"),
+    (5, "Ripple"),
+    (6, "Raindrop"),
+    (7, "Snake"),
+    (8, "Reactive"),
+    (9, "Converge"),
+    (10, "Sine wave"),
+    (11, "Kaleidoscope"),
+    (12, "Line wave"),
+    (14, "Laser"),
+    (15, "Circle wave"),
+    (16, "Starry"),
+    (17, "Aurora"),
+    (18, "Flash away"),
+    (19, "Layered"),
+    (23, "Train"),
+    (24, "Fireworks"),
+];
+
+#[derive(Clone)]
+pub struct Lighting {
+    pub page: adw::PreferencesPage,
+    view: KeyboardView,
+    mode: adw::ComboRow,
+    brightness: gtk::Scale,
+    speed: gtk::Scale,
+    color: gtk::ColorDialogButton,
+    rainbow: adw::SwitchRow,
+}
+
+impl Lighting {
+    pub fn new(ctx: Rc<Ctx>) -> Self {
+        let page = adw::PreferencesPage::new();
+
+        let view = KeyboardView::new(true);
+        view.set_selectable(false);
+        let hint = gtk::Label::new(Some("Preview of the current lighting. Painting single keys comes in a later version."));
+        let kg = adw::PreferencesGroup::new();
+        kg.add(&keyboard_card(&view, &hint));
+        page.add(&kg);
+
+        let g = adw::PreferencesGroup::builder().title("Effect").build();
+        let names: Vec<&str> = MODES.iter().map(|m| m.1).collect();
+        let mode = adw::ComboRow::builder().title("Effect").model(&gtk::StringList::new(&names)).build();
+        let (brow, brightness) = scale_row("Brightness", None, (0.0, 4.0, 1.0), 0);
+        let (srow, speed) = scale_row("Speed", None, (0.0, 4.0, 1.0), 0);
+        for s in [&brightness, &speed] {
+            for v in 0..=4 {
+                s.add_mark(v as f64, gtk::PositionType::Bottom, None);
+            }
+            s.set_draw_value(false);
+        }
+        g.add(&mode);
+        g.add(&brow);
+        g.add(&srow);
+        page.add(&g);
+
+        let cg = adw::PreferencesGroup::builder().title("Color").build();
+        let color = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().with_alpha(false).build()));
+        color.set_valign(gtk::Align::Center);
+        let crow = adw::ActionRow::builder().title("Color").subtitle("Used when the rainbow cycle is off").build();
+        crow.add_suffix(&color);
+        let rainbow = adw::SwitchRow::builder().title("Rainbow cycle").build();
+        cg.add(&crow);
+        cg.add(&rainbow);
+        page.add(&cg);
+
+        let me = Self { page, view, mode, brightness, speed, color, rainbow };
+
+        let deb = Rc::new(Debounce::default());
+        let send = {
+            let me = me.clone();
+            let ctx = ctx.clone();
+            move |delay: u64| {
+                me.preview();
+                if ctx.syncing() {
+                    return;
+                }
+                let led = me.current();
+                let ctx = ctx.clone();
+                deb.run(delay, move || ctx.send(Cmd::SetLed(led)));
+            }
+        };
+        let s = send.clone();
+        me.mode.connect_selected_notify(move |_| s(0));
+        let s = send.clone();
+        me.brightness.connect_value_changed(move |_| s(250));
+        let s = send.clone();
+        me.speed.connect_value_changed(move |_| s(250));
+        let s = send.clone();
+        me.color.connect_rgba_notify(move |_| s(150));
+        let s = send;
+        me.rainbow.connect_active_notify(move |_| s(0));
+        me
+    }
+
+    fn current(&self) -> Led {
+        let c = self.color.rgba();
+        Led {
+            mode: MODES.get(self.mode.selected() as usize).map_or(0, |m| m.0),
+            brightness: self.brightness.value().round() as u8,
+            speed: self.speed.value().round() as u8,
+            rgb: [c.red(), c.green(), c.blue()].map(|v| (v * 255.0).round() as u8),
+            dazzle: self.rainbow.is_active(),
+        }
+    }
+
+    /// Show roughly what the keyboard shows, from the controls (not the keyboard).
+    fn preview(&self) {
+        let led = self.current();
+        let level = 0.25 + led.brightness as f64 * 0.1875;
+        let base = (0.086, 0.086, 0.086);
+        let mix = |c: (f64, f64, f64)| {
+            (base.0 + (c.0 - base.0) * level, base.1 + (c.1 - base.1) * level, base.2 + (c.2 - base.2) * level)
+        };
+        let rgb = (led.rgb[0] as f64 / 255.0, led.rgb[1] as f64 / 255.0, led.rgb[2] as f64 / 255.0);
+        let mut updates = Vec::new();
+        self.view.for_each_key(|i, _, k| {
+            let c = if led.mode == 0 || led.brightness == 0 {
+                None
+            } else if led.dazzle {
+                let hue = (k.x + k.def.width / 2.0) / crate::layout::ROW_UNITS;
+                Some(mix(hsv(hue * 0.92, 0.45, 1.0)))
+            } else {
+                Some(mix(rgb))
+            };
+            updates.push((i, c));
+        });
+        for (i, c) in updates {
+            self.view.set_color(i, c);
+        }
+        self.view.redraw();
+    }
+
+    pub fn update(&self, s: &Snapshot) {
+        self.view.set_key_names(&s.key_names);
+        self.page.set_sensitive(s.led.is_some());
+        let Some(led) = s.led else { return };
+        if let Some(i) = MODES.iter().position(|m| m.0 == led.mode) {
+            self.mode.set_selected(i as u32);
+        }
+        self.brightness.set_value(led.brightness as f64);
+        self.speed.set_value(led.speed as f64);
+        let [r, g, b] = led.rgb.map(|v| v as f32 / 255.0);
+        self.color.set_rgba(&gtk::gdk::RGBA::new(r, g, b, 1.0));
+        self.rainbow.set_active(led.dazzle);
+        self.preview();
+    }
+}
+
+fn hsv(h: f64, s: f64, v: f64) -> (f64, f64, f64) {
+    let i = (h * 6.0).floor();
+    let f = h * 6.0 - i;
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - f * s), v * (1.0 - (1.0 - f) * s));
+    match i as i64 % 6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    }
+}

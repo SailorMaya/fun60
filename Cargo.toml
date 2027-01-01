@@ -1,0 +1,23 @@
+[package]
+name = "fun60"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "GTK settings app for the MonsGeek FUN60 keyboard"
+
+[dependencies]
+adw = { version = "0.9.2", package = "libadwaita", features = ["v1_7"] }
+gtk = { version = "0.11.5", package = "gtk4", features = ["v4_16"] }
+anyhow = "1.0.106"
+async-channel = "2.5.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+
+# Keyboard protocol from monsgeek-akko-linux (GPL-3.0), pinned to the commit we tested.
+iot_driver = { git = "https://github.com/echtzeit-solutions/monsgeek-akko-linux.git", rev = "b9bce32ba9aaeb8e8c4703946f7c5bc980b3deaa" }
+monsgeek-keyboard = { git = "https://github.com/echtzeit-solutions/monsgeek-akko-linux.git", rev = "b9bce32ba9aaeb8e8c4703946f7c5bc980b3deaa" }
+monsgeek-transport = { git = "https://github.com/echtzeit-solutions/monsgeek-akko-linux.git", rev = "b9bce32ba9aaeb8e8c4703946f7c5bc980b3deaa" }
+pangocairo = "0.22.9"
+
+[profile.release]
+lto = "thin"

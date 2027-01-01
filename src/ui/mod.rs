@@ -1,0 +1,290 @@
+//! Main window: sidebar, pages, and the bridge to the device thread.
+
+mod actuation;
+mod lighting;
+mod overview;
+mod settings;
+pub mod widgets;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gtk::glib;
+
+use crate::device::{Cmd, Event, Snapshot};
+
+/// Shared by every page.
+pub struct Ctx {
+    tx: Sender<Cmd>,
+    /// Set while pages are filled from a snapshot, so their handlers don't write back.
+    syncing: Cell<bool>,
+    pub snap: RefCell<Option<Snapshot>>,
+    toasts: adw::ToastOverlay,
+}
+
+impl Ctx {
+    /// Send a write, unless the change came from filling in a snapshot.
+    pub fn send(&self, cmd: Cmd) {
+        if !self.syncing.get() {
+            let _ = self.tx.send(cmd);
+        }
+    }
+    pub fn send_always(&self, cmd: Cmd) {
+        let _ = self.tx.send(cmd);
+    }
+    pub fn syncing(&self) -> bool {
+        self.syncing.get()
+    }
+    pub fn toast(&self, msg: &str) {
+        let t = adw::Toast::builder().title(msg).timeout(2).build();
+        self.toasts.add_toast(t);
+    }
+}
+
+const PAGES: [(&str, &str, &str); 5] = [
+    ("overview", "Overview", "go-home-symbolic"),
+    ("lighting", "Lighting", "display-brightness-symbolic"),
+    ("actuation", "Actuation", "go-down-symbolic"),
+    ("keymap", "Keymap", "input-keyboard-symbolic"),
+    ("settings", "Settings", "emblem-system-symbolic"),
+];
+
+pub fn build(app: &adw::Application) {
+    let (ev_tx, ev_rx) = async_channel::unbounded::<Event>();
+    let tx = crate::device::spawn(ev_tx);
+
+    let toasts = adw::ToastOverlay::new();
+    let ctx = Rc::new(Ctx { tx, syncing: Cell::new(false), snap: RefCell::new(None), toasts: toasts.clone() });
+
+    let overview = overview::Overview::new(ctx.clone());
+    let lighting = lighting::Lighting::new(ctx.clone());
+    let actuation = actuation::Actuation::new(ctx.clone());
+    let settings = settings::Settings::new(ctx.clone());
+    let keymap = adw::StatusPage::builder()
+        .icon_name("input-keyboard-symbolic")
+        .title("Keymap is next")
+        .description("Remapping keys, the Fn layer, macros and Snap-Tap come in the next version.")
+        .build();
+
+    let pages = gtk::Stack::new();
+    pages.set_transition_type(gtk::StackTransitionType::Crossfade);
+    pages.add_named(&overview.page, Some("overview"));
+    pages.add_named(&lighting.page, Some("lighting"));
+    pages.add_named(&actuation.page, Some("actuation"));
+    pages.add_named(&keymap, Some("keymap"));
+    pages.add_named(&settings.page, Some("settings"));
+
+    let searching = adw::StatusPage::builder()
+        .icon_name("input-keyboard-symbolic")
+        .title("Plug in your FUN60")
+        .description("Looking for the keyboard…")
+        .build();
+    let main = gtk::Stack::new();
+    main.set_transition_type(gtk::StackTransitionType::Crossfade);
+    main.add_named(&searching, Some("searching"));
+    main.add_named(&pages, Some("pages"));
+    toasts.set_child(Some(&main));
+
+    // Sidebar
+    let list = gtk::ListBox::new();
+    list.add_css_class("navigation-sidebar");
+    for (_, title, icon) in PAGES {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        b.append(&gtk::Image::from_icon_name(icon));
+        b.append(&gtk::Label::new(Some(title)));
+        let row = gtk::ListBoxRow::new();
+        row.set_child(Some(&b));
+        list.append(&row);
+    }
+    let device_label = gtk::Label::builder()
+        .label("Not connected")
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["dim-label", "caption"])
+        .margin_start(18)
+        .margin_end(18)
+        .margin_bottom(18)
+        .build();
+    let side_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    list.set_vexpand(true);
+    side_box.append(&list);
+    side_box.append(&device_label);
+    let side_tv = adw::ToolbarView::new();
+    let side_hb = adw::HeaderBar::new();
+    side_hb.set_title_widget(Some(&adw::WindowTitle::new("FUN60", "")));
+    side_tv.add_top_bar(&side_hb);
+    side_tv.set_content(Some(&side_box));
+    let sidebar = adw::NavigationPage::new(&side_tv, "FUN60");
+
+    let banner = adw::Banner::new("iot_driver is also using the keyboard. Close it so the two don't get in each other's way.");
+    banner.set_button_label(Some("Close it"));
+    banner.connect_button_clicked(|b| {
+        let _ = std::process::Command::new("pkill").args(["-x", "iot_driver"]).status();
+        b.set_revealed(false);
+    });
+
+    let content_tv = adw::ToolbarView::new();
+    let content_title = adw::WindowTitle::new("Overview", "");
+    let content_hb = adw::HeaderBar::new();
+    content_hb.set_title_widget(Some(&content_title));
+    content_tv.add_top_bar(&content_hb);
+    content_tv.add_top_bar(&banner);
+    content_tv.set_content(Some(&toasts));
+    let content = adw::NavigationPage::new(&content_tv, "Overview");
+
+    let split = adw::NavigationSplitView::new();
+    split.set_sidebar(Some(&sidebar));
+    split.set_content(Some(&content));
+    split.set_min_sidebar_width(200.0);
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("FUN60")
+        .default_width(1120)
+        .default_height(800)
+        .width_request(360)
+        .height_request(400)
+        .content(&split)
+        .build();
+    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        640.0,
+        adw::LengthUnit::Sp,
+    ));
+    bp.add_setter(&split, "collapsed", Some(&true.to_value()));
+    window.add_breakpoint(bp);
+
+    {
+        let pages = pages.clone();
+        let split = split.clone();
+        let content = content.clone();
+        let title = content_title.clone();
+        let actuation = actuation.clone();
+        list.connect_row_selected(move |_, row| {
+            let Some(row) = row else { return };
+            let (name, t, _) = PAGES[row.index() as usize];
+            pages.set_visible_child_name(name);
+            title.set_title(t);
+            content.set_title(t);
+            split.set_show_content(true);
+            if name != "actuation" {
+                actuation.stop_live();
+            }
+        });
+    }
+    // FUN60_PAGE=lighting opens on that page (handy for screenshots).
+    let start = std::env::var("FUN60_PAGE").ok().and_then(|p| PAGES.iter().position(|(n, _, _)| *n == p)).unwrap_or(0);
+    list.select_row(list.row_at_index(start as i32).as_ref());
+
+    // Warn while the terminal driver is running too.
+    {
+        let banner = banner.clone();
+        let check = move || {
+            banner.set_revealed(other_driver_running());
+            glib::ControlFlow::Continue
+        };
+        check();
+        glib::timeout_add_seconds_local(5, check);
+    }
+
+    {
+        let ctx = ctx.clone();
+        let actuation = actuation.clone();
+        window.connect_close_request(move |_| {
+            actuation.stop_live();
+            ctx.send_always(Cmd::Depth(false));
+            glib::Propagation::Proceed
+        });
+    }
+
+    let ui = Rc::new(Ui { ctx, main, searching, device_label, list, overview, lighting, actuation, settings });
+    glib::spawn_future_local(async move {
+        while let Ok(ev) = ev_rx.recv().await {
+            ui.handle(ev);
+        }
+    });
+
+    window.present();
+}
+
+struct Ui {
+    ctx: Rc<Ctx>,
+    main: gtk::Stack,
+    searching: adw::StatusPage,
+    device_label: gtk::Label,
+    list: gtk::ListBox,
+    overview: overview::Overview,
+    lighting: lighting::Lighting,
+    actuation: actuation::Actuation,
+    settings: settings::Settings,
+}
+
+impl Ui {
+    fn handle(&self, ev: Event) {
+        match ev {
+            Event::Searching(reason) => {
+                self.main.set_visible_child_name("searching");
+                self.searching.set_description(Some(&format!(
+                    "{reason}\n\nConnect it with the USB cable or its 2.4 GHz receiver. This page updates by itself."
+                )));
+                self.device_label.set_label("Not connected");
+                self.list.set_sensitive(false);
+                self.actuation.stop_live();
+                *self.ctx.snap.borrow_mut() = None;
+            }
+            Event::Snapshot(s) => {
+                self.ctx.syncing.set(true);
+                self.overview.update(&s);
+                self.lighting.update(&s);
+                self.actuation.update(&s);
+                self.settings.update(&s);
+                self.ctx.syncing.set(false);
+                self.device_label.set_label(&format!("{}\n{}, firmware {}", s.model, s.connection, s.firmware_label()));
+                *self.ctx.snap.borrow_mut() = Some(*s);
+                self.list.set_sensitive(true);
+                self.main.set_visible_child_name("pages");
+            }
+            Event::Saved(msg) => self.ctx.toast(&msg),
+            Event::Error(msg) => self.ctx.toast(&msg),
+            Event::Depth { pos, mm } => self.actuation.depth(pos, mm),
+            Event::BackupSaved(path) => {
+                self.overview.backup_saved(&path);
+                self.ctx.toast("Backup saved");
+            }
+        }
+    }
+}
+
+/// Another copy of the driver (TUI or `serve`) talking to the same keyboard.
+fn other_driver_running() -> bool {
+    let me = std::process::id().to_string();
+    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+    dir.flatten().any(|e| {
+        let name = e.file_name();
+        let pid = name.to_string_lossy();
+        pid.chars().all(|c| c.is_ascii_digit())
+            && pid != me
+            && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "iot_driver")
+    })
+}
+
+/// Runs `f` once, `ms` after the last call. For sliders, so a drag is one write.
+#[derive(Default)]
+pub struct Debounce(RefCell<Option<glib::SourceId>>);
+
+impl Debounce {
+    pub fn run(self: &Rc<Self>, ms: u64, f: impl FnOnce() + 'static) {
+        if let Some(id) = self.0.take() {
+            id.remove();
+        }
+        let me = self.clone();
+        let id = glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+            me.0.take();
+            f();
+        });
+        *self.0.borrow_mut() = Some(id);
+    }
+}

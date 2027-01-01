@@ -1,0 +1,46 @@
+/* mayaya.moe look: #121212 ground, #1e1e1e cards, pink #EEC1EB with dark text. */
+:root {
+  --accent-bg-color: #EEC1EB;
+  --accent-fg-color: #121212;
+  --accent-color: #EEC1EB;
+  --window-bg-color: #121212;
+  --window-fg-color: #eeeeee;
+  --view-bg-color: #121212;
+  --headerbar-bg-color: #121212;
+  --sidebar-bg-color: #171717;
+  --secondary-sidebar-bg-color: #171717;
+  --card-bg-color: #1e1e1e;
+  --popover-bg-color: #1e1e1e;
+  --dialog-bg-color: #1e1e1e;
+}
+
+.navigation-sidebar > row {
+  border-radius: 999px;
+  min-height: 40px;
+  padding: 0 14px;
+}
+.navigation-sidebar > row:selected,
+.navigation-sidebar > row:selected label,
+.navigation-sidebar > row:selected image {
+  background: #EEC1EB;
+  color: #121212;
+}
+.navigation-sidebar > row:selected label,
+.navigation-sidebar > row:selected image { background: none; }
+
+button.pill { padding: 6px 18px; }
+
+.keyboard-card { padding: 18px; }
+
+scale highlight { background: #EEC1EB; }
+scale slider { background: #eeeeee; }
+
+toggle-group toggle:checked {
+  background: #EEC1EB;
+  color: #121212;
+}
+
+banner > revealer > widget {
+  background: #2a2128;
+  color: #eeeeee;
+}
