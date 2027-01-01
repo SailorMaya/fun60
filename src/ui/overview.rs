@@ -103,7 +103,7 @@ impl Overview {
             let ctx = ctx.clone();
             restore.connect_clicked(move |b| {
                 let filter = gtk::FileFilter::new();
-                filter.set_name(Some("FUN60 backups"));
+                filter.set_name(Some("fnky60 backups"));
                 filter.add_pattern("*.json");
                 let dialog = gtk::FileDialog::builder()
                     .title("Choose a backup to restore")
@@ -122,7 +122,7 @@ impl Overview {
                     {
                         // The device thread compares it with the keyboard and asks first.
                         Ok(snap) => ctx.send_always(Cmd::PlanRestore(Box::new(snap))),
-                        Err(e) => ctx.toast(&format!("Not a FUN60 backup: {e}")),
+                        Err(e) => ctx.toast(&format!("Not a fnky60 backup: {e}")),
                     }
                 });
             });

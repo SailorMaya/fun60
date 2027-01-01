@@ -85,7 +85,7 @@ impl Updates {
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(update::latest).await;
             #[cfg(debug_assertions)]
-            if std::env::var_os("FUN60_DEBUG").is_some() {
+            if std::env::var_os("FNKY60_DEBUG").is_some() {
                 match &result {
                     Ok(Ok(r)) => eprintln!("update-check: latest {} (running {}), newer: {}", r.version, update::current_version(), update::is_newer(&r.version, &update::current_version())),
                     Ok(Err(e)) => eprintln!("update-check: failed: {e:#}"),
@@ -97,10 +97,10 @@ impl Updates {
             match result {
                 Ok(Ok(r)) if update::is_newer(&r.version, &update::current_version()) => {
                     m.status.set_subtitle(&format!("Version {} is available", r.version));
-                    m.banner.set_title(&format!("FUN60 {} is available (you have {})", r.version, update::current_version()));
+                    m.banner.set_title(&format!("fnky60 {} is available (you have {})", r.version, update::current_version()));
                     m.banner.set_revealed(true);
                     #[cfg(debug_assertions)]
-                    if std::env::var_os("FUN60_AUTO_UPDATE").is_some() {
+                    if std::env::var_os("FNKY60_AUTO_UPDATE").is_some() {
                         // Test hook: run "Update now" without the dialog.
                         eprintln!("update-test: updating to {}", r.version);
                         m.run_update(r.version.clone());
@@ -110,7 +110,7 @@ impl Updates {
                 Ok(Ok(r)) => {
                     m.status.set_subtitle(&format!("Up to date (newest release: {})", r.version));
                     if manual {
-                        m.ctx.toast("FUN60 is up to date");
+                        m.ctx.toast("fnky60 is up to date");
                     }
                 }
                 Ok(Err(e)) => {
@@ -144,7 +144,7 @@ impl Updates {
         } else {
             body.push_str(&format!("To update, run:\n{}", update::update_command()));
         }
-        let dialog = adw::AlertDialog::builder().heading(format!("Update to FUN60 {}?", r.version)).body(body).build();
+        let dialog = adw::AlertDialog::builder().heading(format!("Update to fnky60 {}?", r.version)).body(body).build();
         dialog.add_responses(&[("cancel", "Not now"), ("web", "Open on GitHub")]);
         if self_update {
             dialog.add_response("update", "Update now");
@@ -175,11 +175,11 @@ impl Updates {
                     #[cfg(debug_assertions)]
                     eprintln!("update-test: done: {msg}");
                     let _ = msg;
-                    m.banner.set_title(&format!("FUN60 {version} is installed. Restart the app to use it."));
+                    m.banner.set_title(&format!("fnky60 {version} is installed. Restart the app to use it."));
                     m.status.set_subtitle(&format!("{version} installed, restart to use it"));
                 }
                 Ok(Err(e)) => {
-                    eprintln!("fun60: update failed: {e:#}");
+                    eprintln!("fnky60: update failed: {e:#}");
                     #[cfg(debug_assertions)]
                     eprintln!("update-test: failed");
                     m.banner.set_title("The update failed");

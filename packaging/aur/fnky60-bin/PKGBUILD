@@ -1,23 +1,23 @@
 # Maintainer: SailorMaya <108775399+SailorMaya@users.noreply.github.com>
-pkgname=fun60-bin
+pkgname=fnky60-bin
 pkgver=0.3.0
 pkgrel=1
 pkgdesc="Settings app for the MonsGeek FUN60 (Ultra) magnetic keyboard (GTK 4 / libadwaita)"
 arch=('x86_64')
-url="https://github.com/SailorMaya/fun60"
+url="https://github.com/SailorMaya/fnky60"
 license=('GPL-3.0-or-later')
 depends=('gtk4' 'libadwaita' 'pango' 'cairo' 'glib2' 'systemd-libs' 'libgcc' 'glibc')
-provides=('fun60')
-conflicts=('fun60')
-install=fun60-bin.install
-source=("$url/releases/download/v$pkgver/fun60-$pkgver-x86_64.tar.gz")
+provides=('fnky60')
+conflicts=('fnky60' 'fun60' 'fun60-bin')
+install=fnky60-bin.install
+source=("$url/releases/download/v$pkgver/fnky60-$pkgver-x86_64.tar.gz")
 sha256sums=('d5bfdd167d4320dd68f56917a6dde41af0b9341a9fdf8322fd38ba13992755a6')
 
 package() {
-  cd "fun60-$pkgver-x86_64"
-  install -Dm755 fun60 "$pkgdir/usr/bin/fun60"
-  install -Dm644 io.github.SailorMaya.Fun60.desktop "$pkgdir/usr/share/applications/io.github.SailorMaya.Fun60.desktop"
-  install -Dm644 70-fun60.rules "$pkgdir/usr/lib/udev/rules.d/70-fun60.rules"
+  cd "fnky60-$pkgver-x86_64"
+  install -Dm755 fnky60 "$pkgdir/usr/bin/fnky60"
+  install -Dm644 io.github.SailorMaya.Fnky60.desktop "$pkgdir/usr/share/applications/io.github.SailorMaya.Fnky60.desktop"
+  install -Dm644 70-fnky60.rules "$pkgdir/usr/lib/udev/rules.d/70-fnky60.rules"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

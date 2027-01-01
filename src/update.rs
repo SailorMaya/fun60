@@ -10,23 +10,23 @@ use std::process::Command;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-pub const REPO: &str = "SailorMaya/fun60";
+pub const REPO: &str = "SailorMaya/fnky60";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The running version; debug builds can pretend another with FUN60_PRETEND_VERSION.
+/// The running version; debug builds can pretend another with FNKY60_PRETEND_VERSION.
 pub fn current_version() -> String {
     #[cfg(debug_assertions)]
-    if let Ok(v) = std::env::var("FUN60_PRETEND_VERSION") {
+    if let Ok(v) = std::env::var("FNKY60_PRETEND_VERSION") {
         return v;
     }
     VERSION.to_string()
 }
 /// Where this copy was built from, for "Update now".
 pub const SOURCE_DIR: &str = env!("CARGO_MANIFEST_DIR");
-/// Set at build time (FUN60_PACKAGED=<package name>) for builds that a package manager
-/// installs: the pacman packages fun60 and fun60-bin (which the installer makes), and
+/// Set at build time (FNKY60_PACKAGED=<package name>) for builds that a package manager
+/// installs: the pacman packages fnky60 and fnky60-bin (which the installer makes), and
 /// the release binaries. Those never update themselves: running the installer again does.
-pub const PACKAGED: Option<&str> = option_env!("FUN60_PACKAGED");
+pub const PACKAGED: Option<&str> = option_env!("FNKY60_PACKAGED");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
@@ -97,7 +97,7 @@ pub fn latest() -> Result<Release> {
         "-H",
         "Accept: application/vnd.github+json",
         "-A",
-        "fun60-update-check",
+        "fnky60-update-check",
         &url,
     ]));
     match curl {
@@ -161,7 +161,7 @@ impl Default for Settings {
 }
 
 fn settings_path() -> PathBuf {
-    gtk::glib::user_config_dir().join("fun60").join("settings.json")
+    gtk::glib::user_config_dir().join("fnky60").join("settings.json")
 }
 
 impl Settings {

@@ -609,8 +609,8 @@ impl Macros {
         self.refresh_list();
         #[cfg(debug_assertions)]
         if got.len() == MACRO_SLOTS.len() {
-            // FUN60_OPEN_MACRO=<slot>: open that macro right away (for screenshots).
-            if let Some(x) = std::env::var("FUN60_OPEN_MACRO").ok().and_then(|v| v.parse::<u8>().ok()).and_then(|s| self.stored(s)) {
+            // FNKY60_OPEN_MACRO=<slot>: open that macro right away (for screenshots).
+            if let Some(x) = std::env::var("FNKY60_OPEN_MACRO").ok().and_then(|v| v.parse::<u8>().ok()).and_then(|s| self.stored(s)) {
                 self.open(x);
             }
         }

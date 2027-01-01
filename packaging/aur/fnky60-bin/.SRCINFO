@@ -1,9 +1,9 @@
-pkgbase = fun60-bin
+pkgbase = fnky60-bin
 	pkgdesc = Settings app for the MonsGeek FUN60 (Ultra) magnetic keyboard (GTK 4 / libadwaita)
 	pkgver = 0.3.0
 	pkgrel = 1
-	url = https://github.com/SailorMaya/fun60
-	install = fun60-bin.install
+	url = https://github.com/SailorMaya/fnky60
+	install = fnky60-bin.install
 	arch = x86_64
 	license = GPL-3.0-or-later
 	depends = gtk4
@@ -14,9 +14,11 @@ pkgbase = fun60-bin
 	depends = systemd-libs
 	depends = libgcc
 	depends = glibc
-	provides = fun60
+	provides = fnky60
+	conflicts = fnky60
 	conflicts = fun60
-	source = https://github.com/SailorMaya/fun60/releases/download/v0.3.0/fun60-0.3.0-x86_64.tar.gz
+	conflicts = fun60-bin
+	source = https://github.com/SailorMaya/fnky60/releases/download/v0.3.0/fnky60-0.3.0-x86_64.tar.gz
 	sha256sums = d5bfdd167d4320dd68f56917a6dde41af0b9341a9fdf8322fd38ba13992755a6
 
-pkgname = fun60-bin
+pkgname = fnky60-bin

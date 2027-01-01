@@ -1,6 +1,6 @@
 name: Release binary
 
-# Builds the x86_64 binary for the AUR package fun60-bin on Arch Linux and attaches it
+# Builds the x86_64 binary for the AUR package fnky60-bin on Arch Linux and attaches it
 # to the GitHub release. Run by hand (Actions → Release binary → Run workflow) to test
 # the build without a release: the tarball is then kept as a workflow artifact.
 on:
@@ -42,5 +42,5 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: fun60-x86_64
+          name: fnky60-x86_64
           path: dist/

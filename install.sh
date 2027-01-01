@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Installs fun60, or updates it:
+# Installs fnky60, or updates it:
 #
-#   curl -fsSL https://raw.githubusercontent.com/SailorMaya/fun60/master/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/SailorMaya/fnky60/master/install.sh | bash
 #
 # On Arch Linux it makes a pacman package, and pacman asks before it installs
 # anything. The package brings the udev rule the app needs. It uses the release
-# binary (fun60-bin) when there is one, or builds the app (fun60).
+# binary (fnky60-bin) when there is one, or builds the app (fnky60).
 # Elsewhere it puts the latest release binary into ~/.local, and offers to add
 # the udev rule with sudo.
 #
@@ -13,11 +13,11 @@
 # "Update now" in the app does that.
 set -euo pipefail
 
-readonly REPO=https://github.com/SailorMaya/fun60
-readonly RAW=https://raw.githubusercontent.com/SailorMaya/fun60/master
+readonly REPO=https://github.com/SailorMaya/fnky60
+readonly RAW=https://raw.githubusercontent.com/SailorMaya/fnky60/master
 readonly RULE='SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", TAG+="uaccess"'
-readonly RULE_FILE=/etc/udev/rules.d/70-fun60.rules
-readonly DESKTOP=io.github.SailorMaya.Fun60.desktop
+readonly RULE_FILE=/etc/udev/rules.d/70-fnky60.rules
+readonly DESKTOP=io.github.SailorMaya.Fnky60.desktop
 
 fail() {
   echo "$1" >&2
@@ -46,10 +46,10 @@ has_rule() {
 
 udev_rule() {
   has_rule && return 0
-  echo "fun60 needs a udev rule to talk to the keyboard:"
+  echo "fnky60 needs a udev rule to talk to the keyboard:"
   echo "  $RULE"
   if ask "Add it as $RULE_FILE now? This uses sudo. [Y/n] "; then
-    printf '%s\n' '# fun60: let the logged-in user talk to MonsGeek keyboards (vendor 3151) over hidraw.' "$RULE" |
+    printf '%s\n' '# fnky60: let the logged-in user talk to MonsGeek keyboards (vendor 3151) over hidraw.' "$RULE" |
       sudo tee "$RULE_FILE" >/dev/null
     sudo udevadm control --reload
     sudo udevadm trigger --subsystem-match=hidraw
@@ -77,9 +77,23 @@ path_tip() {
 
 # A copy from ./install.sh in ~/.local comes first in PATH and in the app menu.
 local_copy_tip() {
-  [ -e "$HOME/.local/bin/fun60" ] || return 0
-  echo "An older fun60 from ./install.sh is still in ~/.local and starts instead of this one. To remove it:"
-  echo "  rm ~/.local/bin/fun60 ~/.local/share/applications/$DESKTOP"
+  [ -e "$HOME/.local/bin/fnky60" ] || return 0
+  echo "An older fnky60 from ./install.sh is still in ~/.local and starts instead of this one. To remove it:"
+  echo "  rm ~/.local/bin/fnky60 ~/.local/share/applications/$DESKTOP"
+}
+
+# The app was called fun60 before 0.4.0. A copy of it that this script put in
+# ~/.local (its menu entry shows that) would stay in the app menu next to the
+# new one. Its settings and backups move over when fnky60 starts.
+remove_old_name() {
+  local apps="$HOME/.local/share/applications"
+  [ -e "$apps/io.github.SailorMaya.Fun60.desktop" ] || return 0
+  if command -v cargo >/dev/null; then
+    cargo uninstall --root "$HOME/.local" fun60 >/dev/null 2>&1 || true
+  fi
+  rm -f -- "$HOME/.local/bin/fun60" "$apps/io.github.SailorMaya.Fun60.desktop"
+  update-desktop-database "$apps" 2>/dev/null || true
+  echo "Removed the old fun60 from ~/.local: the app is called fnky60 now."
 }
 
 from_clone() {
@@ -88,27 +102,28 @@ from_clone() {
   cargo install --path . --root "$HOME/.local" --locked
   install -Dm644 "data/$DESKTOP" "$HOME/.local/share/applications/$DESKTOP"
   update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+  remove_old_name
   udev_rule
   input_tip
   # "Update now" shows this last line.
-  echo "Installed: ~/.local/bin/fun60"
+  echo "Installed: ~/.local/bin/fnky60"
 }
 
-# Whether the fun60-bin PKGBUILD points at a release binary that exists.
+# Whether the fnky60-bin PKGBUILD points at a release binary that exists.
 bin_ready() {
   [ "$(uname -m)" = x86_64 ] || return 1
   local version sum
   version=$(sed -n 's/^pkgver=//p' "$1")
   sum=$(sed -n "s/^sha256sums=('\(.*\)')/\1/p" "$1")
   [ -n "$sum" ] && [ "$sum" != SKIP ] &&
-    curl -fsIL -o /dev/null "$REPO/releases/download/v$version/fun60-$version-x86_64.tar.gz"
+    curl -fsIL -o /dev/null "$REPO/releases/download/v$version/fnky60-$version-x86_64.tar.gz"
 }
 
 on_arch() {
-  local pkg=fun60
-  curl -fsSL -o bin.PKGBUILD "$RAW/packaging/aur/fun60-bin/PKGBUILD"
+  local pkg=fnky60
+  curl -fsSL -o bin.PKGBUILD "$RAW/packaging/aur/fnky60-bin/PKGBUILD"
   if bin_ready bin.PKGBUILD; then
-    pkg=fun60-bin
+    pkg=fnky60-bin
   fi
   mkdir "$pkg" && cd "$pkg"
   curl -fsSLO "$RAW/packaging/aur/$pkg/PKGBUILD"
@@ -118,29 +133,30 @@ on_arch() {
   new=$(sed -n 's/^pkgver=//p' PKGBUILD)-$(sed -n 's/^pkgrel=//p' PKGBUILD)
   installed=$(pacman -Q "$pkg" 2>/dev/null | cut -d ' ' -f 2) || true
   if [ "$installed" = "$new" ]; then
-    echo "fun60 $new is already installed."
+    echo "fnky60 $new is already installed."
   else
-    if [ "$pkg" = fun60 ]; then
-      echo "Installing fun60 $new. Building it takes a few minutes."
+    if [ "$pkg" = fnky60 ]; then
+      echo "Installing fnky60 $new. Building it takes a few minutes."
     else
-      echo "Installing fun60 $new from the release binary."
+      echo "Installing fnky60 $new from the release binary."
     fi
     makepkg --syncdeps --install --clean </dev/tty
   fi
+  remove_old_name
   local_copy_tip
   input_tip
 }
 
 elsewhere() {
-  [ "$(uname -m)" = x86_64 ] || fail "There are only builds for x86-64. To build it yourself: git clone $REPO && cd fun60 && ./install.sh"
+  [ "$(uname -m)" = x86_64 ] || fail "There are only builds for x86-64. To build it yourself: git clone $REPO && cd fnky60 && ./install.sh"
   local tag archive missing
   tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$REPO/releases/latest")
   tag=${tag##*/}
-  archive="fun60-${tag#v}-x86_64.tar.gz"
+  archive="fnky60-${tag#v}-x86_64.tar.gz"
   echo "Downloading $archive"
   if ! curl -fsLO "$REPO/releases/download/$tag/$archive" ||
     ! curl -fsLO "$REPO/releases/download/$tag/$archive.sha256"; then
-    fail "Release $tag has no binary yet. To build it yourself: git clone $REPO && cd fun60 && ./install.sh"
+    fail "Release $tag has no binary yet. To build it yourself: git clone $REPO && cd fnky60 && ./install.sh"
   fi
   sha256sum --check --quiet "$archive.sha256"
   tar -xf "$archive"
@@ -148,21 +164,22 @@ elsewhere() {
 
   # What the binary can't find on this system. Libraries that are too old lack
   # some of its symbols.
-  missing=$(ldd -r fun60 2>&1 | grep -E 'not found|undefined symbol' || true)
+  missing=$(ldd -r fnky60 2>&1 | grep -E 'not found|undefined symbol' || true)
   if [ -n "$missing" ]; then
     echo "Nothing was installed, because something is missing or too old:"
     head -n 8 <<<"$missing"
     echo
-    echo "fun60 needs GTK 4.16 and libadwaita 1.7, or newer. The binary is built on Arch Linux."
-    fail "To build it on this system instead: git clone $REPO && cd fun60 && ./install.sh"
+    echo "fnky60 needs GTK 4.16 and libadwaita 1.7, or newer. The binary is built on Arch Linux."
+    fail "To build it on this system instead: git clone $REPO && cd fnky60 && ./install.sh"
   fi
-  install -Dm755 fun60 "$HOME/.local/bin/fun60"
+  install -Dm755 fnky60 "$HOME/.local/bin/fnky60"
   install -Dm644 "$DESKTOP" "$HOME/.local/share/applications/$DESKTOP"
   update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+  remove_old_name
   udev_rule
   input_tip
   path_tip
-  echo "Installed fun60 ${tag#v} in ~/.local."
+  echo "Installed fnky60 ${tag#v} in ~/.local."
 }
 
 # Called at the very end, so that nothing runs if the download of this script
@@ -173,7 +190,7 @@ main() {
   local self="${BASH_SOURCE[0]:-}" dir
   if [ -n "$self" ] && [ -f "$self" ]; then
     dir=$(cd "$(dirname "$self")" && pwd)
-    if grep -qs '^name = "fun60"' "$dir/Cargo.toml"; then
+    if grep -qs '^name = "fnky60"' "$dir/Cargo.toml"; then
       from_clone "$dir"
       return
     fi
@@ -183,7 +200,7 @@ main() {
   local cache="${XDG_CACHE_HOME:-$HOME/.cache}"
   mkdir -p "$cache"
   # Not local: it is still needed when the script ends.
-  folder=$(mktemp -d "$cache/fun60-install.XXXXXX")
+  folder=$(mktemp -d "$cache/fnky60-install.XXXXXX")
   trap 'rm -rf -- "$folder"' EXIT
   cd "$folder"
 

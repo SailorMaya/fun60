@@ -129,10 +129,10 @@ pub fn build(app: &adw::Application) {
     side_box.append(&device_label);
     let side_tv = adw::ToolbarView::new();
     let side_hb = adw::HeaderBar::new();
-    side_hb.set_title_widget(Some(&adw::WindowTitle::new("FUN60", "")));
+    side_hb.set_title_widget(Some(&adw::WindowTitle::new("fnky60", "")));
     side_tv.add_top_bar(&side_hb);
     side_tv.set_content(Some(&side_box));
-    let sidebar = adw::NavigationPage::new(&side_tv, "FUN60");
+    let sidebar = adw::NavigationPage::new(&side_tv, "fnky60");
 
     let banner = adw::Banner::new("iot_driver is also using the keyboard. Close it so the two don't get in each other's way.");
     banner.set_button_label(Some("Close it"));
@@ -161,7 +161,7 @@ pub fn build(app: &adw::Application) {
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("FUN60")
+        .title("fnky60")
         .default_width(1120)
         .default_height(800)
         .width_request(360)
@@ -198,8 +198,8 @@ pub fn build(app: &adw::Application) {
             }
         });
     }
-    // FUN60_PAGE=lighting opens on that page (handy for screenshots).
-    let start = std::env::var("FUN60_PAGE").ok().and_then(|p| PAGES.iter().position(|(n, _, _)| *n == p)).unwrap_or(0);
+    // FNKY60_PAGE=lighting opens on that page (handy for screenshots).
+    let start = std::env::var("FNKY60_PAGE").ok().and_then(|p| PAGES.iter().position(|(n, _, _)| *n == p)).unwrap_or(0);
     list.select_row(list.row_at_index(start as i32).as_ref());
 
     // Warn while the terminal driver is running too.
@@ -256,7 +256,7 @@ struct Ui {
 
 impl Ui {
     fn handle(&self, ev: Event) {
-        if std::env::var_os("FUN60_DEBUG").is_some() {
+        if std::env::var_os("FNKY60_DEBUG").is_some() {
             match &ev {
                 Event::Snapshot(_) => eprintln!("event: Snapshot"),
                 Event::Depth { .. } => {}
@@ -327,7 +327,7 @@ impl Ui {
             Event::Idle => {
                 // Only self-tests ping: quit when their commands are all done.
                 #[cfg(debug_assertions)]
-                if std::env::var_os("FUN60_SELFTEST").is_some() {
+                if std::env::var_os("FNKY60_SELFTEST").is_some() {
                     eprintln!("self-test: done");
                     self.window.close();
                 }
@@ -347,26 +347,26 @@ impl Ui {
     /// Debug-only checks against a real keyboard, run once on the first snapshot.
     /// Every write here uses the value the keyboard already has.
     ///
-    /// FUN60_SELFTEST=all   write every setting back unchanged
-    /// FUN60_SELFTEST=base  only Esc on the base layer
-    /// FUN60_SELFTEST=fn    only Esc on the Fn layer
-    /// FUN60_SELFTEST=sleep only the sleep timers
-    /// FUN60_SELFTEST=snaptap pair Z + X, then remove the pair
-    /// FUN60_SELFTEST=colors  save color slot 0 back unchanged
-    /// FUN60_SELFTEST=backup  make a backup (no writes to the keyboard)
-    /// FUN60_SELFTEST=fnremap Fn key to Caps Lock and back, then the last-Fn-key check
-    /// FUN60_SELFTEST=restore change Esc's RT press distance, then restore the newest backup
-    /// FUN60_SELFTEST=otherprofile restore preview of a backup of another profile (no restore)
-    /// FUN60_SELFTEST=rtkey   change Esc's per-key values one by one, then put them back
-    ///                        (FUN60_TABLE_WRITES=1 makes it use whole-table writes)
-    /// FUN60_SELFTEST=showcolors  lighting to color slot 1, then back as it was
-    /// FUN60_SELFTEST=macros  read all macros, save the first used one back unchanged
-    /// FUN60_SELFTEST=plan  no writes: restore plans for the current state and every backup
+    /// FNKY60_SELFTEST=all   write every setting back unchanged
+    /// FNKY60_SELFTEST=base  only Esc on the base layer
+    /// FNKY60_SELFTEST=fn    only Esc on the Fn layer
+    /// FNKY60_SELFTEST=sleep only the sleep timers
+    /// FNKY60_SELFTEST=snaptap pair Z + X, then remove the pair
+    /// FNKY60_SELFTEST=colors  save color slot 0 back unchanged
+    /// FNKY60_SELFTEST=backup  make a backup (no writes to the keyboard)
+    /// FNKY60_SELFTEST=fnremap Fn key to Caps Lock and back, then the last-Fn-key check
+    /// FNKY60_SELFTEST=restore change Esc's RT press distance, then restore the newest backup
+    /// FNKY60_SELFTEST=otherprofile restore preview of a backup of another profile (no restore)
+    /// FNKY60_SELFTEST=rtkey   change Esc's per-key values one by one, then put them back
+    ///                        (FNKY60_TABLE_WRITES=1 makes it use whole-table writes)
+    /// FNKY60_SELFTEST=showcolors  lighting to color slot 1, then back as it was
+    /// FNKY60_SELFTEST=macros  read all macros, save the first used one back unchanged
+    /// FNKY60_SELFTEST=plan  no writes: restore plans for the current state and every backup
     /// Anything else does nothing.
     fn self_test(&self, s: &Snapshot) {
         use crate::device::KeyLayer;
         thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
-        let Ok(mode) = std::env::var("FUN60_SELFTEST") else { return };
+        let Ok(mode) = std::env::var("FNKY60_SELFTEST") else { return };
         if DONE.with(|d| d.replace(true)) {
             return;
         }
@@ -527,7 +527,7 @@ impl Ui {
 impl Ui {
     fn self_test_macros(&self, list: &[crate::device::Macro]) {
         thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
-        if std::env::var("FUN60_SELFTEST").as_deref() != Ok("macros") || DONE.with(|d| d.replace(true)) {
+        if std::env::var("FNKY60_SELFTEST").as_deref() != Ok("macros") || DONE.with(|d| d.replace(true)) {
             return;
         }
         if let Some(m) = list.iter().find(|m| !m.steps.is_empty()) {
@@ -539,7 +539,7 @@ impl Ui {
 
     fn self_test_colors(&self, slot: u8, data: &[u8]) {
         thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
-        if std::env::var("FUN60_SELFTEST").as_deref() == Ok("colors") && slot == 0 && !DONE.with(|d| d.replace(true)) {
+        if std::env::var("FNKY60_SELFTEST").as_deref() == Ok("colors") && slot == 0 && !DONE.with(|d| d.replace(true)) {
             eprintln!("self-test: saving slot 0 back unchanged ({} bytes)", data.len());
             self.ctx.send_always(Cmd::SaveColors { slot, data: data.to_vec() });
             self.ctx.send_always(Cmd::Ping);

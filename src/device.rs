@@ -459,7 +459,7 @@ fn slots(bytes: &[u8], count: usize) -> Vec<KeySlot> {
 pub fn spawn(events: async_channel::Sender<Event>) -> Sender<Cmd> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
-        .name("fun60-device".into())
+        .name("fnky60-device".into())
         .spawn(move || Worker::new(events).run(rx))
         .expect("start device thread");
     tx
@@ -475,7 +475,7 @@ struct Worker {
     cal: Option<Calibrating>,
     /// The keyboard's input devices while key travel is shown.
     keys: Option<crate::calibrate::KeyDevices>,
-    /// FUN60_DEPTH_LOG: start time of the travel log.
+    /// FNKY60_DEPTH_LOG: start time of the travel log.
     depth_log: Option<Instant>,
 }
 
@@ -489,7 +489,7 @@ struct Calibrating {
     last_new: Instant,
     last_sent: Option<crate::calibrate::CalState>,
     _grab: crate::calibrate::KeyDevices,
-    // Debug log (FUN60_CAL_LOG): positions already reported, and timing.
+    // Debug log (FNKY60_CAL_LOG): positions already reported, and timing.
     seen: std::collections::BTreeSet<u8>,
     started: Instant,
     last_log: Instant,
@@ -525,7 +525,7 @@ impl Worker {
         let info = kb.transport().device_info().clone();
         let (mut grab, held, found) = KeyDevices::open(info.vid, info.pid);
         if held < found || !grab.grab(true) {
-            eprintln!("fun60: calibration: couldn't grab all of the keyboard's {found} input devices");
+            eprintln!("fnky60: calibration: couldn't grab all of the keyboard's {found} input devices");
         }
         kb.calibrate_min(true).context("starting calibration")?;
         let now = Instant::now();
@@ -575,7 +575,7 @@ impl Worker {
             vals.push(kb.get_calibration_progress(p).unwrap_or_default());
         }
         let c = self.cal.as_mut().unwrap();
-        if std::env::var_os("FUN60_CAL_LOG").is_some() {
+        if std::env::var_os("FNKY60_CAL_LOG").is_some() {
             let t = c.started.elapsed().as_secs_f32();
             for (p, page) in vals.iter().enumerate() {
                 for (i, &v) in page.iter().enumerate() {
@@ -942,7 +942,7 @@ impl Worker {
                 if !MACRO_SLOTS.contains(&m.slot) {
                     return Err(anyhow!("macro slot {} isn't used by this app", m.slot));
                 }
-                let debug = std::env::var_os("FUN60_DEBUG").is_some();
+                let debug = std::env::var_os("FNKY60_DEBUG").is_some();
                 if debug {
                     eprintln!("macro-save: slot {} repeat {} steps {:?}", m.slot, m.repeat, m.steps.iter().map(|s| (s.code, s.down, s.delay)).collect::<Vec<_>>());
                 }
@@ -960,7 +960,7 @@ impl Worker {
                         format!("{} saved on the keyboard", macro_label(m.slot))
                     }));
                 } else {
-                    eprintln!("fun60: macro {} wrote {m:?}, read {back:?}", m.slot);
+                    eprintln!("fnky60: macro {} wrote {m:?}, read {back:?}", m.slot);
                     self.send(Event::Error(format!("{} reads back different", macro_label(m.slot))));
                 }
                 self.send(Event::Macros(vec![back]));
@@ -1067,7 +1067,7 @@ impl Worker {
             Cmd::GrabKeys(on) => {
                 if let Some(k) = self.keys.as_mut() {
                     if !k.grab(on) {
-                        eprintln!("fun60: key travel: couldn't grab all of the keyboard's input devices");
+                        eprintln!("fnky60: key travel: couldn't grab all of the keyboard's input devices");
                     }
                 }
                 Ok(())
@@ -1210,7 +1210,7 @@ impl Worker {
             }
             if !changed.is_empty() {
                 let msg = format!("Other keys changed too: {}", changed.join(", "));
-                eprintln!("fun60: {msg}");
+                eprintln!("fnky60: {msg}");
                 self.send(Event::Error(msg));
             }
         }
@@ -1325,7 +1325,7 @@ impl Worker {
             let mut msg = format!("Restore finished with {} problem(s)", failed.len() + left);
             if !failed.is_empty() {
                 msg.push_str(&format!(": {}", failed.join("; ")));
-                eprintln!("fun60: restore failures: {failed:?}");
+                eprintln!("fnky60: restore failures: {failed:?}");
             }
             self.send(Event::Error(msg));
         }
@@ -1347,7 +1347,7 @@ impl Worker {
         let factor = self.snap.as_ref().map_or(100.0, |s| s.precision_factor);
         // Read everything that is waiting, for up to ~15 ms.
         let start = Instant::now();
-        let log = std::env::var_os("FUN60_DEPTH_LOG").is_some();
+        let log = std::env::var_os("FNKY60_DEPTH_LOG").is_some();
         if log && self.depth_log.is_none() {
             self.depth_log = Some(start);
         }
@@ -1402,7 +1402,7 @@ impl Worker {
             .as_ref()
             .and_then(|s| s.triggers.clone())
             .ok_or_else(|| anyhow!("trigger settings not loaded"))?;
-        let force_table = cfg!(debug_assertions) && std::env::var_os("FUN60_TABLE_WRITES").is_some();
+        let force_table = cfg!(debug_assertions) && std::env::var_os("FNKY60_TABLE_WRITES").is_some();
         let mut writes = Vec::new();
         for (sub, table, get) in [
             (mag::PRESS_TRAVEL, &trig.press, (|k: &KeyTrigger| k.press) as fn(&KeyTrigger) -> u16),
@@ -1575,7 +1575,7 @@ fn fix_key_names(device_id: Option<i32>, names: &mut Vec<String>) {
 }
 
 pub fn backup_dir() -> PathBuf {
-    gtk::glib::user_data_dir().join("fun60").join("backups")
+    gtk::glib::user_data_dir().join("fnky60").join("backups")
 }
 
 

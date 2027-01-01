@@ -1,11 +1,11 @@
 #!/bin/sh
 # Point both PKGBUILDs at a release and fill in the checksums and .SRCINFO:
-#   fun60      builds the tagged source
-#   fun60-bin  uses the binary the release workflow attached
+#   fnky60      builds the tagged source
+#   fnky60-bin  uses the binary the release workflow attached
 # Usage: packaging/aur/bump.sh 0.3.0   (after the release workflow has finished)
 set -eu
 v=${1:?usage: bump.sh VERSION}
-repo=https://github.com/SailorMaya/fun60
+repo=https://github.com/SailorMaya/fnky60
 cd "$(dirname "$0")"
 
 set_version() { # PKGBUILD-dir checksum
@@ -16,9 +16,9 @@ set_version() { # PKGBUILD-dir checksum
   echo "$1 $v: $2"
 }
 
-bin=$(curl -fsSL "$repo/releases/download/v$v/fun60-$v-x86_64.tar.gz.sha256" | cut -d' ' -f1)
+bin=$(curl -fsSL "$repo/releases/download/v$v/fnky60-$v-x86_64.tar.gz.sha256" | cut -d' ' -f1)
 [ -n "$bin" ] || { echo "no release binary for v$v yet" >&2; exit 1; }
 src=$(curl -fsSL "$repo/archive/refs/tags/v$v.tar.gz" | sha256sum | cut -d' ' -f1)
 
-set_version fun60 "$src"
-set_version fun60-bin "$bin"
+set_version fnky60 "$src"
+set_version fnky60-bin "$bin"

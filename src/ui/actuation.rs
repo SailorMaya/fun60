@@ -171,8 +171,8 @@ impl Actuation {
         };
         me.wire();
         #[cfg(debug_assertions)]
-        if let Ok(v) = std::env::var("FUN60_ACT_SHOW") {
-            // FUN60_ACT_SHOW=press|lift|rapid: start on that view (for screenshots).
+        if let Ok(v) = std::env::var("FNKY60_ACT_SHOW") {
+            // FNKY60_ACT_SHOW=press|lift|rapid: start on that view (for screenshots).
             me.show.set_active_name(Some(&v));
         }
         me.selection_changed();

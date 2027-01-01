@@ -1017,6 +1017,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fnky60"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "gtk4",
+ "iot_driver",
+ "libadwaita",
+ "libc",
+ "monsgeek-keyboard",
+ "monsgeek-transport",
+ "pangocairo",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1060,23 +1077,6 @@ checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
 dependencies = [
  "libc",
  "winapi",
-]
-
-[[package]]
-name = "fun60"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "gtk4",
- "iot_driver",
- "libadwaita",
- "libc",
- "monsgeek-keyboard",
- "monsgeek-transport",
- "pangocairo",
- "serde",
- "serde_json",
 ]
 
 [[package]]
