@@ -1,6 +1,6 @@
 # Maintainer: SailorMaya <108775399+SailorMaya@users.noreply.github.com>
 pkgname=fnky60
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="Settings app for the MonsGeek FUN60 (Ultra) magnetic keyboard (GTK 4 / libadwaita)"
 arch=('x86_64')
@@ -16,7 +16,7 @@ install=fnky60.install
 # makepkg would also build a package that only helps with debugging.
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('c9297bf63047fa82fd31660ba35ba0d6b6cb0d7f2fac078e36aa83097660cf5c')
+sha256sums=('e0fc74b7f91fce486fa823be5aad22356fb7cf0cb14beab1bbca901efa1b7363')
 
 prepare() {
   cd "$pkgname-$pkgver"
