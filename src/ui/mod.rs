@@ -86,7 +86,14 @@ impl Ctx {
         self.syncing.get()
     }
     pub fn toast(&self, msg: &str) {
-        let t = adw::Toast::builder().title(msg).timeout(2).build();
+        self.toast_for(msg, 2);
+    }
+    /// A problem: shown longer than a confirmation, so it can be read.
+    pub fn toast_error(&self, msg: &str) {
+        self.toast_for(msg, 6);
+    }
+    fn toast_for(&self, msg: &str, secs: u32) {
+        let t = adw::Toast::builder().title(msg).timeout(secs).build();
         self.toasts.add_toast(t);
     }
 }
@@ -375,8 +382,13 @@ impl Ui {
             }
             Event::Error(msg) => {
                 self.title.set_subtitle("");
-                self.ctx.toast(&msg);
+                self.ctx.toast_error(&msg);
                 self.colors.error();
+            }
+            Event::Report { heading, summary, details } => {
+                self.title.set_subtitle("");
+                self.colors.error();
+                self.report(&heading, &summary, &details);
             }
             Event::Macros(list) => {
                 #[cfg(debug_assertions)]
@@ -698,14 +710,10 @@ impl Ui {
             self.ctx.toast("Nothing to restore: the keyboard already matches this backup");
             return;
         }
-        const SHOWN: usize = 12;
-        let mut body = changes.iter().take(SHOWN).map(|c| format!("• {c}")).collect::<Vec<_>>().join("\n");
-        if changes.len() > SHOWN {
-            body.push_str(&format!("\n…and {} more", changes.len() - SHOWN));
-        }
         let dialog = adw::AlertDialog::builder()
             .heading(format!("Restore {} change{}?", changes.len(), if changes.len() == 1 { "" } else { "s" }))
-            .body(body)
+            .body("Only these are written to the keyboard:")
+            .extra_child(&detail_list(&changes))
             .build();
         dialog.add_responses(&[("cancel", "Cancel"), ("restore", "Restore")]);
         dialog.set_response_appearance("restore", adw::ResponseAppearance::Destructive);
@@ -719,6 +727,46 @@ impl Ui {
         });
         dialog.present(Some(&self.window));
     }
+}
+
+impl Ui {
+    /// A result that stays until it is dismissed, with its details to copy.
+    fn report(&self, heading: &str, summary: &str, details: &[String]) {
+        let dialog = adw::AlertDialog::builder().heading(heading).body(summary).build();
+        if !details.is_empty() {
+            dialog.set_extra_child(Some(&detail_list(details)));
+        }
+        dialog.add_responses(&[("copy", "Copy details"), ("close", "Close")]);
+        dialog.set_default_response(Some("close"));
+        dialog.set_close_response("close");
+        let mut text = format!("{heading}\n\n{summary}\n");
+        for d in details {
+            text.push_str(&format!("\n- {d}"));
+        }
+        let ctx = self.ctx.clone();
+        let window = self.window.clone();
+        dialog.connect_response(Some("copy"), move |_, _| {
+            window.clipboard().set_text(&text);
+            ctx.toast("Copied");
+        });
+        dialog.present(Some(&self.window));
+    }
+}
+
+/// A list of lines for a dialog, scrolling once it is long.
+fn detail_list(items: &[String]) -> gtk::ScrolledWindow {
+    let label = gtk::Label::builder()
+        .label(items.iter().map(|c| format!("• {c}")).collect::<Vec<_>>().join("\n"))
+        .xalign(0.0)
+        .wrap(true)
+        .selectable(true)
+        .build();
+    gtk::ScrolledWindow::builder()
+        .child(&label)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(320)
+        .build()
 }
 
 /// FNKY60_DEMO: a stand-in for the device thread that shows a backup file and

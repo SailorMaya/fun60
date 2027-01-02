@@ -132,6 +132,8 @@ pub enum Event {
     /// Long operation progress, for a status line.
     Progress(String),
     RestorePlan { changes: Vec<String>, backup: Box<Snapshot> },
+    /// The outcome of a long operation, too much for a toast: shown until dismissed.
+    Report { heading: String, summary: String, details: Vec<String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -789,8 +791,17 @@ impl Worker {
                         }
                         _ => cmd,
                     };
+                    let heading = match &cmd {
+                        Cmd::Restore(_) => Some("Restore failed"),
+                        Cmd::FactoryReset => Some("Factory reset failed"),
+                        Cmd::Backup => Some("Backup failed"),
+                        _ => None,
+                    };
                     if let Err(e) = self.handle(cmd) {
-                        self.send(Event::Error(format!("{e:#}")));
+                        self.send(match heading {
+                            Some(h) => Event::Report { heading: h.into(), summary: format!("{e:#}"), details: Vec::new() },
+                            None => Event::Error(format!("{e:#}")),
+                        });
                         self.check_alive();
                         // The pages still show the value the keyboard didn't take: show
                         // what it has instead.
@@ -1725,12 +1736,25 @@ impl Worker {
         if failed.is_empty() && left == 0 {
             self.send(Event::Saved(format!("Backup restored ({total} change{})", if total == 1 { "" } else { "s" })));
         } else {
-            let mut msg = format!("Restore finished with {} problem(s)", failed.len() + left);
             if !failed.is_empty() {
-                msg.push_str(&format!(": {}", failed.join("; ")));
                 eprintln!("fnky60: restore failures: {failed:?}");
             }
-            self.send(Event::Error(msg));
+            // What still differs, as the keyboard has it now, after the problems.
+            let mut details = failed;
+            details.extend(
+                crate::restore::plan(&now, backup)
+                    .iter()
+                    .filter(|c| !matches!(c, Change::NotRestorable(_) | Change::Unreadable(_)))
+                    .map(|c| format!("Still different: {}", c.describe(&now))),
+            );
+            self.send(Event::Report {
+                heading: "Restore didn't finish".into(),
+                summary: format!(
+                    "Not all of the backup's {total} change{} could be made. These are the problems, and what still differs from the backup. Restoring the same backup again tries only what is left.",
+                    if total == 1 { "" } else { "s" },
+                ),
+                details,
+            });
         }
         Ok(())
     }
@@ -1909,7 +1933,11 @@ impl Worker {
     fn backup(&mut self) {
         match self.backup_file(false) {
             Ok((p, _)) => self.send(Event::BackupSaved(p)),
-            Err(e) => self.send(Event::Error(format!("Backup failed: {e:#}"))),
+            Err(e) => self.send(Event::Report {
+                heading: "Backup failed".into(),
+                summary: format!("No backup was saved: {e:#}."),
+                details: Vec::new(),
+            }),
         }
     }
 
