@@ -36,7 +36,7 @@ pub struct Macros {
     all: Rc<RefCell<Vec<Macro>>>,
     loaded: Rc<Cell<bool>>,
     /// The open macro's last recording (key, down, ms), so its timing can be switched back on.
-    recorded: Rc<RefCell<Option<Vec<(u8, bool, u64)>>>>,
+    recorded: Rc<RefCell<Option<Events>>>,
     /// The last read failed.
     failed: Rc<Cell<bool>>,
     /// Characters of the last applied text that a macro can't type (left out).
@@ -66,9 +66,12 @@ pub struct Macros {
     assign_note: gtk::Label,
 }
 
+/// Recorded key events: (HID code, pressed, ms since the recording started).
+type Events = Vec<(u8, bool, u64)>;
+
 struct Recording {
     start: Instant,
-    events: Vec<(u8, bool, u64)>,
+    events: Events,
     controller: gtk::EventControllerKey,
     root: gtk::Widget,
     /// Stops the recording when the window loses focus.
@@ -427,28 +430,25 @@ impl Macros {
         let rec = self.recording.clone();
         let m = self.clone();
         controller.connect_key_pressed(move |_, _, code, _| {
-            if let Some(r) = rec.borrow_mut().as_mut() {
-                if let Some(h) = macros::evdev_to_hid(code.saturating_sub(8)) {
+            if let Some(r) = rec.borrow_mut().as_mut()
+                && let Some(h) = macros::evdev_to_hid(code.saturating_sub(8)) {
                     // Ignore auto-repeat while a key is held.
                     let held = r.events.iter().rev().find(|e| e.0 == h).is_some_and(|e| e.1);
                     if !held {
                         r.events.push((h, true, r.start.elapsed().as_millis() as u64));
                     }
                 }
-            }
             m.show_recording();
             gtk::glib::Propagation::Stop
         });
         let rec = self.recording.clone();
         let m = self.clone();
         controller.connect_key_released(move |_, _, code, _| {
-            if let Some(r) = rec.borrow_mut().as_mut() {
-                if let Some(h) = macros::evdev_to_hid(code.saturating_sub(8)) {
-                    if r.events.iter().any(|e| e.0 == h) {
+            if let Some(r) = rec.borrow_mut().as_mut()
+                && let Some(h) = macros::evdev_to_hid(code.saturating_sub(8))
+                    && r.events.iter().any(|e| e.0 == h) {
                         r.events.push((h, false, r.start.elapsed().as_millis() as u64));
                     }
-                }
-            }
             m.show_recording();
         });
         root.add_controller(controller.clone());
@@ -605,15 +605,14 @@ impl Macros {
         let mut out = Vec::new();
         let check = |slots: &[crate::device::KeySlot], layer: KeyLayer, out: &mut Vec<Use>| {
             for (i, k) in slots.iter().enumerate() {
-                if let KeyAction::Macro { index, kind } = KeyAction::from_config_bytes(k.raw) {
-                    if index == slot {
+                if let KeyAction::Macro { index, kind } = KeyAction::from_config_bytes(k.raw)
+                    && index == slot {
                         let name = s.key_names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or(format!("#{i}"));
                         let prefix = if layer == KeyLayer::Fn { "Fn+" } else { "" };
                         // An unknown kind shows as "on each press", so saving sets a known one.
                         let kind = if (kind as usize) < KINDS.len() { kind } else { 0 };
                         out.push(Use { pos: i as u8, layer, kind, name: format!("{prefix}{name}") });
                     }
-                }
             }
         };
         check(&km.base, KeyLayer::Base, &mut out);

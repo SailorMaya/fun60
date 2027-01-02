@@ -245,5 +245,5 @@ impl Settings {
 }
 
 fn minutes(secs: u16) -> String {
-    if secs % 60 == 0 { format!("{} min", secs / 60) } else { format!("{secs} s") }
+    if secs.is_multiple_of(60) { format!("{} min", secs / 60) } else { format!("{secs} s") }
 }

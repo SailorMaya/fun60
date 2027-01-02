@@ -47,16 +47,13 @@ impl Change {
             Change::Sleep(_) => "Sleep timers".into(),
             Change::Triggers(keys) => match keys.as_slice() {
                 [k] => format!(
-                    "{}: types at {}, lets go at {}, Rapid Trigger {}",
+                    "{}: types at {}, lets go at {}, Rapid Trigger {} ({} down / {} up)",
                     name(k.pos),
                     mm(k.press),
                     mm(k.lift),
-                    format!(
-                        "{} ({} down / {} up)",
-                        if k.rapid() { "on" } else { "off" },
-                        mm(k.rt_press),
-                        mm(k.rt_lift)
-                    )
+                    if k.rapid() { "on" } else { "off" },
+                    mm(k.rt_press),
+                    mm(k.rt_lift)
                 ),
                 _ => {
                     let names: Vec<String> = keys.iter().take(8).map(|k| name(k.pos)).collect();
@@ -103,29 +100,25 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
     if backup.profile != cur.profile {
         out.push(Change::Profile(backup.profile));
     }
-    if let Some(l) = backup.led {
-        if !cur.led.is_some_and(|c| c.matches(&l) && (l.mode == crate::device::MODE_OWN_COLORS || c.rgb == l.rgb)) {
+    if let Some(l) = backup.led
+        && !cur.led.is_some_and(|c| c.matches(&l) && (l.mode == crate::device::MODE_OWN_COLORS || c.rgb == l.rgb)) {
             out.push(Change::Led(l));
         }
-    }
     if backup.polling_rate != 0 && backup.polling_rate != cur.polling_rate {
         out.push(Change::Rate(backup.polling_rate));
     }
-    if let Some(d) = backup.debounce {
-        if cur.debounce != Some(d) {
+    if let Some(d) = backup.debounce
+        && cur.debounce != Some(d) {
             out.push(Change::Debounce(d));
         }
-    }
-    if let Some(o) = backup.options {
-        if cur.options != Some(o) {
+    if let Some(o) = backup.options
+        && cur.options != Some(o) {
             out.push(Change::Options(o));
         }
-    }
-    if let Some(sl) = backup.sleep {
-        if cur.sleep != Some(sl) {
+    if let Some(sl) = backup.sleep
+        && cur.sleep != Some(sl) {
             out.push(Change::Sleep(sl));
         }
-    }
 
     // A part the backup has but the keyboard didn't give is never skipped quietly.
     let unread = |has_backup: bool, has_cur: bool, what| (has_backup && !has_cur).then_some(Change::Unreadable(what));
@@ -164,28 +157,24 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
         let mut base = Vec::new();
         let mut fn_layer = Vec::new();
         for i in named(cur) {
-            if let (Some(bs), Some(cs)) = (b.base.get(i), c.base.get(i)) {
-                if !same(bs.raw, cs.raw) {
+            if let (Some(bs), Some(cs)) = (b.base.get(i), c.base.get(i))
+                && !same(bs.raw, cs.raw) {
                     base.push(Change::Key { pos: i as u8, layer: KeyLayer::Base, raw: bs.raw });
                 }
-            }
-            if let (Some(bf), Some(cf)) = (&b.fn_layer, &c.fn_layer) {
-                if let (Some(bs), Some(cs)) = (bf.get(i), cf.get(i)) {
-                    if !same(bs.raw, cs.raw) {
+            if let (Some(bf), Some(cf)) = (&b.fn_layer, &c.fn_layer)
+                && let (Some(bs), Some(cs)) = (bf.get(i), cf.get(i))
+                    && !same(bs.raw, cs.raw) {
                         fn_layer.push(Change::Key { pos: i as u8, layer: KeyLayer::Fn, raw: bs.raw });
                     }
-                }
-            }
         }
         // At least one Fn key must remain, at the end and at every step on the way:
         // keys that become Fn are written first.
         let mut after: Vec<[u8; 4]> = c.base.iter().map(|k| k.raw).collect();
         for ch in &base {
-            if let Change::Key { pos, raw, .. } = ch {
-                if let Some(slot) = after.get_mut(*pos as usize) {
+            if let Change::Key { pos, raw, .. } = ch
+                && let Some(slot) = after.get_mut(*pos as usize) {
                     *slot = *raw;
                 }
-            }
         }
         let fn_left = named(cur).any(|i| after.get(i).is_some_and(|&r| is_fn(r)));
         if !fn_left {

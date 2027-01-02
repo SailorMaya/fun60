@@ -474,7 +474,7 @@ pub fn default_action(key_name: &str, layer: KeyLayer) -> Option<String> {
 fn slots(bytes: &[u8], count: usize) -> Vec<KeySlot> {
     use iot_driver::key_action::KeyAction;
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .take(count)
         .map(|c| {
             let raw = [c[0], c[1], c[2], c[3]];
@@ -884,11 +884,10 @@ impl Worker {
             Ok(p) => {
                 // A different answer is checked again first (see stable_profile).
                 let moved = self.snap.as_ref().is_some_and(|s| s.profile != p.get());
-                if moved && stable_profile(kb).is_ok_and(|q| self.snap.as_ref().is_some_and(|s| s.profile != q.get())) {
-                    if let Err(e) = self.refresh() {
+                if moved && stable_profile(kb).is_ok_and(|q| self.snap.as_ref().is_some_and(|s| s.profile != q.get()))
+                    && let Err(e) = self.refresh() {
                         self.send(Event::Error(format!("{e:#}")));
                     }
-                }
             }
             Err(_) => self.drop_keyboard("The keyboard was unplugged.".into()),
         }
@@ -1219,15 +1218,14 @@ impl Worker {
                 Ok(())
             }
             Cmd::GrabKeys(on) => {
-                if let Some(k) = self.keys.as_mut() {
-                    if !k.grab(on) {
+                if let Some(k) = self.keys.as_mut()
+                    && !k.grab(on) {
                         eprintln!("fnky60: key travel: couldn't grab all of the keyboard's input devices");
                         // Incomplete sets were reported when key travel started.
                         if on && k.complete() {
                             self.send(Event::Error("Couldn't hold the keyboard's input devices: its keys still type".into()));
                         }
                     }
-                }
                 Ok(())
             }
             Cmd::CalibrateStart => {
@@ -1569,20 +1567,18 @@ impl Worker {
         use iot_driver::key_action::KeyAction;
         use monsgeek_transport::protocol::{Layer, MatrixPos};
         // Nothing is switched or written for another keyboard's backup.
-        if let Some(cur) = &self.snap {
-            if !crate::restore::same_keyboard(cur, backup) {
+        if let Some(cur) = &self.snap
+            && !crate::restore::same_keyboard(cur, backup) {
                 return Err(anyhow!(crate::restore::OTHER_KEYBOARD));
             }
-        }
         // Profile first: everything else belongs to the active profile.
-        if let Some(cur) = &self.snap {
-            if cur.profile != backup.profile {
+        if let Some(cur) = &self.snap
+            && cur.profile != backup.profile {
                 self.send(Event::Progress(format!("Switching to profile {}…", backup.profile + 1)));
                 let p = Profile::try_from(backup.profile).map_err(|_| anyhow!("bad profile"))?;
                 self.kb()?.set_profile(p)?;
                 std::thread::sleep(MAGNETISM_SETTLE);
             }
-        }
         self.refresh()?;
         let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
         // Everything below goes to the active profile: never into the wrong one.
@@ -1685,11 +1681,10 @@ impl Worker {
                     }
                     Ok(())
                 })());
-                if let (Ok(()), Change::Key { pos, layer: KeyLayer::Base, raw }) = (&r, ch) {
-                    if let Some(slot) = base_now.get_mut(*pos as usize) {
+                if let (Ok(()), Change::Key { pos, layer: KeyLayer::Base, raw }) = (&r, ch)
+                    && let Some(slot) = base_now.get_mut(*pos as usize) {
                         *slot = *raw;
                     }
-                }
                 if ch.touches_magnetism() {
                     std::thread::sleep(Duration::from_millis(60));
                 }
@@ -2282,10 +2277,12 @@ mod tests {
 
     #[test]
     fn snaptap_only_mutual_named_pairs() {
-        let mut s = Snapshot::default();
-        s.key_names = vec!["".into(), "Esc".into(), "Tab".into(), "A".into(), "D".into()];
-        // Esc and Tab point at the empty slot 0, like the FUN60 reports; A and D are a pair.
-        s.snaptap = Some(vec![0, 0, 0, 4, 3]);
+        let s = Snapshot {
+            key_names: vec!["".into(), "Esc".into(), "Tab".into(), "A".into(), "D".into()],
+            // Esc and Tab point at the empty slot 0, like the FUN60 reports; A and D are a pair.
+            snaptap: Some(vec![0, 0, 0, 4, 3]),
+            ..Default::default()
+        };
         assert_eq!(snaptap_pairs(&s), vec![(3, 4)]);
     }
 
@@ -2293,9 +2290,11 @@ mod tests {
     fn at_least_one_fn_key() {
         let fn_raw = [10, 1, 0, 0];
         let slot = |raw: [u8; 4]| KeySlot { raw, action: String::new() };
-        let mut s = Snapshot::default();
-        s.key_names = vec!["".into(), "CapsLock".into(), "Fn".into(), "A".into()];
-        s.keymap = Some(Keymap { base: vec![slot([0; 4]), slot(fn_raw), slot(fn_raw), slot([0, 0, 4, 0])], fn_layer: None });
+        let mut s = Snapshot {
+            key_names: vec!["".into(), "CapsLock".into(), "Fn".into(), "A".into()],
+            keymap: Some(Keymap { base: vec![slot([0; 4]), slot(fn_raw), slot(fn_raw), slot([0, 0, 4, 0])], fn_layer: None }),
+            ..Default::default()
+        };
         assert_eq!(fn_keys(&s), vec![1, 2]);
         // Two Fn keys: either may become something else.
         assert!(keeps_fn(&s, 2, "CapsLock"));
