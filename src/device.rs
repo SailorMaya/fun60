@@ -19,6 +19,17 @@ use serde::{Deserialize, Serialize};
 
 /// The firmware needs a moment after a trigger-table write before it reads back correctly.
 const MAGNETISM_SETTLE: Duration = Duration::from_millis(350);
+/// Between Fn-layer writes. The keyboard saves the whole table on each one and
+/// drops writes that come in meanwhile: 40 ms apart lost some, 150 ms none (FUN60,
+/// 2027-01-02).
+const FN_WRITE_GAP: Duration = Duration::from_millis(150);
+/// Rounds of writing what didn't stick, then reading back.
+const FN_WRITE_ROUNDS: usize = 4;
+/// Restore passes: what didn't stick (dropped writes) is written again.
+const RESTORE_PASSES: usize = 3;
+/// After a color slot or macro upload, before the next write: back to back, uploads
+/// were sometimes dropped.
+const UPLOAD_SETTLE: Duration = Duration::from_millis(300);
 /// How often to check that the keyboard is still there while idle.
 const PING_EVERY: Duration = Duration::from_secs(3);
 /// How often to retry while no keyboard is connected.
@@ -501,6 +512,52 @@ struct Calibrating {
     last_log: Instant,
 }
 
+/// The active profile, once two answers in a row agree. Shortly after a large write
+/// (a color slot) the FUN60 can answer with another profile (seen: profile 1 instead
+/// of 2, once, 170 ms after the write); writes that trusted it went to that profile.
+fn stable_profile(kb: &RyKeyboard) -> Result<Profile> {
+    let mut last = kb.get_profile()?;
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(40));
+        let now = kb.get_profile()?;
+        if now == last {
+            return Ok(now);
+        }
+        last = now;
+    }
+    Err(anyhow!("the keyboard keeps giving different profiles"))
+}
+
+/// Problems of write_fn_keys that aren't about the profile being written.
+#[derive(Debug)]
+enum FnWriteError {
+    /// The profile lent for the write didn't get its Fn layer back.
+    OtherProfile(String),
+    /// The keyboard may be left on another profile: nothing more may be written.
+    WrongProfile(String),
+}
+
+impl std::fmt::Display for FnWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OtherProfile(m) | Self::WrongProfile(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for FnWriteError {}
+
+/// What to tell the user when no keyboard could be opened. Empty when there is
+/// simply none: the page already says to plug it in.
+fn search_failed(e: &monsgeek_transport::TransportError) -> String {
+    use monsgeek_transport::TransportError as E;
+    match e {
+        E::DeviceNotFound(_) => String::new(),
+        E::HidPermissionDenied(_) => "A keyboard is there, but fnky60 isn't allowed to open it. Add the udev rule from the README, then plug it in again.".into(),
+        other => format!("A keyboard is there, but it couldn't be opened: {other}."),
+    }
+}
+
 impl Worker {
     fn new(events: async_channel::Sender<Event>) -> Self {
         Self { events, kb: None, snap: None, rates: Vec::new(), depth: false, backed_up: false, cal: None, keys: None, depth_log: None, precision: 0.0 }
@@ -659,12 +716,13 @@ impl Worker {
 
     fn run(mut self, rx: Receiver<Cmd>) {
         let mut last_ping = Instant::now();
-        let mut last_reason = String::new();
+        // None until the first search: that one is always shown, even with no reason.
+        let mut last_reason: Option<String> = None;
         loop {
             if self.kb.is_none() {
                 match self.connect() {
                     Ok(()) => {
-                        last_reason.clear();
+                        last_reason = None;
                         if let Err(e) = self.refresh() {
                             self.drop_keyboard(format!("{e:#}"));
                         } else if !self.backed_up {
@@ -674,9 +732,9 @@ impl Worker {
                     }
                     Err(e) => {
                         let reason = format!("{e:#}");
-                        if reason != last_reason {
+                        if last_reason.as_ref() != Some(&reason) {
                             self.send(Event::Searching(reason.clone()));
-                            last_reason = reason;
+                            last_reason = Some(reason);
                         }
                         // Answer commands until the next try: nothing can be done without a keyboard.
                         let next_try = Instant::now() + RETRY_EVERY;
@@ -787,7 +845,9 @@ impl Worker {
         let Some(kb) = self.kb.as_ref() else { return };
         match kb.get_profile() {
             Ok(p) => {
-                if self.snap.as_ref().is_some_and(|s| s.profile != p.get()) {
+                // A different answer is checked again first (see stable_profile).
+                let moved = self.snap.as_ref().is_some_and(|s| s.profile != p.get());
+                if moved && stable_profile(kb).is_ok_and(|q| self.snap.as_ref().is_some_and(|s| s.profile != q.get())) {
                     if let Err(e) = self.refresh() {
                         self.send(Event::Error(format!("{e:#}")));
                     }
@@ -798,10 +858,9 @@ impl Worker {
     }
 
     fn connect(&mut self) -> Result<()> {
+        // (search_failed says why it couldn't; nothing at all when there's no keyboard.)
         let discovery = HidDiscovery::new();
-        let transport = discovery
-            .open_preferred()
-            .map_err(|e| anyhow!("No FUN60 found ({e})"))?;
+        let transport = discovery.open_preferred().map_err(|e| anyhow!(search_failed(&e)))?;
         let flow = Arc::new(FlowControlTransport::new(transport));
         let info = flow.device_info().clone();
         let (vid, pid) = (info.vid, info.pid);
@@ -836,7 +895,7 @@ impl Worker {
         if let Some(m) = matrix {
             kb.set_matrix_defaults(m.matrix.clone());
         }
-        let profile = kb.get_profile().context("keyboard did not answer")?;
+        let profile = stable_profile(&kb).context("keyboard did not answer")?;
         kb.set_active_profile(profile);
         self.precision = kb.get_precision().context("reading the key travel precision")?.factor();
         self.kb = Some(kb);
@@ -859,7 +918,7 @@ impl Worker {
             TransportType::Bluetooth => "Bluetooth",
             _ => "USB cable",
         };
-        let profile = kb.get_profile()?.get();
+        let profile = stable_profile(kb)?.get();
         kb.set_active_profile(Profile::try_from(profile).unwrap_or_default());
         let led = kb.get_led_params().ok().map(|p| Led {
             mode: p.mode as u8,
@@ -1248,7 +1307,20 @@ impl Worker {
             KeyLayer::Fn => Layer::Fn,
         };
         let before = self.snap.as_ref().and_then(|s| s.keymap.clone());
-        iot_driver::keymap::set_key(self.kb()?, MatrixPos::new(pos), l, &act)?;
+        match layer {
+            KeyLayer::Base => iot_driver::keymap::set_key(self.kb()?, MatrixPos::new(pos), l, &act)?,
+            KeyLayer::Fn => {
+                // write_fn_keys switches to `p`: it has to be where the keyboard is now,
+                // not where the last snapshot saw it.
+                let shown = self.snap.as_ref().map(|s| s.profile).ok_or_else(|| anyhow!("not connected"))?;
+                let p = stable_profile(self.kb()?)?.get();
+                if p != shown {
+                    self.refresh()?;
+                    return Err(anyhow!("The keyboard is on profile {} now, so nothing was changed. Try again.", p + 1));
+                }
+                self.write_fn_keys(p, &[(pos, want)])?
+            }
+        }
         self.verify("key", |s| {
             s.slot(pos, layer).is_some_and(|k| KeyAction::from_config_bytes(k.raw) == KeyAction::from_config_bytes(want))
         })?;
@@ -1283,6 +1355,137 @@ impl Worker {
         self.refresh()
     }
 
+    /// The Fn table (Windows) of profile `p`, one entry per matrix position.
+    fn fn_table(&self, p: u8) -> Result<Vec<[u8; 4]>> {
+        let profile = Profile::try_from(p).map_err(|_| anyhow!("bad profile {p}"))?;
+        let bytes = self.kb()?.get_fn_keymatrix(profile, 0, 8)?;
+        Ok(bytes.as_chunks::<4>().0.to_vec())
+    }
+
+    /// Write Fn table `want` into profile `p` (the active one or not), a key at a
+    /// time, until it reads back so. Returns what the table is now.
+    fn sync_fn_table(&mut self, p: u8, want: &[[u8; 4]]) -> Result<Vec<[u8; 4]>> {
+        let profile = Profile::try_from(p).map_err(|_| anyhow!("bad profile {p}"))?;
+        let mut now = self.fn_table(p)?;
+        for _ in 0..FN_WRITE_ROUNDS {
+            let todo: Vec<usize> = (0..want.len()).filter(|&i| now.get(i) != want.get(i)).collect();
+            if todo.is_empty() {
+                break;
+            }
+            for i in todo {
+                self.kb()?.set_fn_config(profile, i as u8, want[i])?;
+                std::thread::sleep(FN_WRITE_GAP);
+            }
+            std::thread::sleep(FN_WRITE_GAP * 2);
+            now = self.fn_table(p)?;
+        }
+        Ok(now)
+    }
+
+    /// Set Fn-layer keys of the active profile, so that they stick and nothing else
+    /// changes. What the FUN60 does (2027-01-02): an Fn write saves the keyboard's
+    /// write buffer with the one key changed, not the profile's own table. On profile
+    /// 1 that is its table, so writes add up; on profiles 2–4 it is profile 1's table,
+    /// undoing the profile's other Fn keys; right after a color slot or macro upload it
+    /// is that data, and the table fills with garbage. So: switch to the profile first
+    /// (that brings the buffer back to profile 1's table), and on profiles 2–4 put the
+    /// wanted table into profile 1, copy it over with one write, and give profile 1
+    /// its own table back.
+    /// `p` is the active profile, as the caller knows it (not asked again here).
+    fn write_fn_keys(&mut self, p: u8, keys: &[(u8, [u8; 4])]) -> Result<()> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let here = Profile::try_from(p).map_err(|_| anyhow!("bad profile {p}"))?;
+        // Never right after an upload (see above): switching again clears the buffer.
+        self.kb()?.set_profile(here)?;
+        std::thread::sleep(MAGNETISM_SETTLE);
+        self.kb()?.set_active_profile(here);
+        let before = self.fn_table(p)?;
+        let mut want = before.clone();
+        for &(pos, raw) in keys {
+            if let Some(slot) = want.get_mut(pos as usize) {
+                *slot = raw;
+            }
+        }
+        let written: Vec<usize> = keys.iter().map(|k| k.0 as usize).collect();
+        // Once, just these keys: whether other keys change tells the two problems apart.
+        for &(pos, raw) in keys {
+            self.kb()?.set_fn_config(here, pos, raw)?;
+            std::thread::sleep(FN_WRITE_GAP);
+        }
+        std::thread::sleep(FN_WRITE_GAP * 2);
+        let now = self.fn_table(p)?;
+        if now == want {
+            return Ok(());
+        }
+        let untouched = |t: &[[u8; 4]]| (0..now.len()).filter(|i| !written.contains(i)).all(|i| t.get(i) == now.get(i));
+        if untouched(&before) {
+            // Only dropped writes: write them again.
+            let now = self.sync_fn_table(p, &want)?;
+            let left = (0..want.len()).filter(|&i| now.get(i) != want.get(i)).count();
+            return if left == 0 { Ok(()) } else { Err(anyhow!("{left} Fn-layer key(s) didn't stick")) };
+        }
+        // Other keys changed: they came from another profile's table. Profile 1 first
+        // (the one seen doing this), then any other that matches.
+        let mut sources = Vec::new();
+        for o in (0..Profile::COUNT).filter(|&o| o != p) {
+            let t = self.fn_table(o)?;
+            if untouched(&t) {
+                sources.push((o, t));
+            }
+        }
+        let go = |w: &Self, to: Profile| -> Result<()> {
+            w.kb()?.set_profile(to)?;
+            std::thread::sleep(MAGNETISM_SETTLE);
+            w.kb()?.set_active_profile(to);
+            Ok(())
+        };
+        let (pos, raw) = keys[0];
+        for (src, saved) in sources {
+            let there = Profile::try_from(src).map_err(|_| anyhow!("bad profile {src}"))?;
+            self.send(Event::Progress(format!("Writing the Fn layer through profile {}…", src + 1)));
+            // Nothing has changed on `src` before this switch, so failing here is plain.
+            go(self, there)?;
+            // From here on `src` is changed: whatever fails, it gets its table back and
+            // the keyboard goes back to `here` before anything is returned.
+            let copied: Result<Vec<[u8; 4]>> = match self.sync_fn_table(src, &want) {
+                Err(e) => Err(e),
+                Ok(t) if t != want => Err(anyhow!("profile {} didn't take the table", src + 1)),
+                Ok(_) => go(self, here).and_then(|_| {
+                    // One write brings the whole table over.
+                    self.kb()?.set_fn_config(here, pos, raw)?;
+                    std::thread::sleep(FN_WRITE_GAP * 2);
+                    self.fn_table(p)
+                }),
+            };
+            let back = go(self, there).and_then(|_| self.sync_fn_table(src, &saved));
+            if let Err(e) = go(self, here) {
+                return Err(FnWriteError::WrongProfile(format!(
+                    "couldn't switch back to profile {} after writing the Fn layer through profile {} ({e:#}). Check both profiles' Fn layers, and restore profile {}'s backup if it changed",
+                    p + 1,
+                    src + 1,
+                    src + 1
+                ))
+                .into());
+            }
+            match back {
+                Ok(t) if t == saved => {}
+                _ => {
+                    return Err(FnWriteError::OtherProfile(format!(
+                        "profile {}'s Fn layer didn't go back as it was: restore its backup",
+                        src + 1
+                    ))
+                    .into());
+                }
+            }
+            if copied.is_ok_and(|t| t == want) {
+                return Ok(());
+            }
+        }
+        Err(anyhow!("the Fn layer didn't stick (the keyboard saved another profile's Fn keys with it)"))
+    }
+
     fn restore(&mut self, backup: &Snapshot) -> Result<()> {
         use crate::restore::Change;
         use iot_driver::key_action::KeyAction;
@@ -1306,75 +1509,115 @@ impl Worker {
                 cur.profile + 1
             ));
         }
-        let cur = self.with_extras(cur, backup);
-        let changes = crate::restore::plan(&cur, backup);
+        let mut cur = self.with_extras(cur, backup);
+        let mut changes = crate::restore::plan(&cur, backup);
         let total = changes.len();
-        let mut failed = Vec::new();
-        // The base layer as it is on the keyboard while restoring, so no write can
-        // remove the last Fn key, even if an earlier write that adds one failed.
-        let mut base_now: Vec<[u8; 4]> = cur.keymap.as_ref().map(|k| k.base.iter().map(|s| s.raw).collect()).unwrap_or_default();
         let named: Vec<bool> = cur.key_names.iter().map(|n| !n.is_empty()).collect();
-        for (n, ch) in changes.iter().enumerate() {
-            self.send(Event::Progress(format!("Restoring {}/{total}: {}", n + 1, ch.describe(&cur))));
-            let last_fn = match ch {
-                Change::Key { pos, layer: KeyLayer::Base, raw } => removes_last_fn(&base_now, &named, *pos, *raw),
-                _ => false,
-            };
-            let triggers = if last_fn {
-                Some(Err(anyhow!("skipped, it would leave no Fn key")))
-            } else if let Change::Triggers(keys) = ch {
-                Some(self.write_triggers(keys))
-            } else {
-                None
-            };
-            let kb = self.kb()?;
-            let r: Result<()> = triggers.unwrap_or_else(|| (|| {
-                match ch {
-                    Change::Profile(_) => {}
-                    Change::Led(l) => l.write(kb)?,
-                    Change::Rate(hz) => kb.set_polling_rate(*hz)?,
-                    Change::Debounce(ms) => kb.set_debounce(*ms)?,
-                    Change::Options(o) => kb.set_kb_options(&(*o).into())?,
-                    Change::Sleep(sl) => kb.set_sleep_time(&monsgeek_keyboard::SleepTimeSettings {
-                        idle_bt: sl.idle_bt,
-                        idle_24g: sl.idle_24g,
-                        deep_bt: sl.deep_bt,
-                        deep_24g: sl.deep_24g,
-                    })?,
-                    Change::Triggers(_) => {} // written below, it needs the whole device
-                    Change::Key { pos, layer, raw } => {
-                        let l = match layer {
-                            KeyLayer::Base => Layer::Base,
-                            KeyLayer::Fn => Layer::Fn,
-                        };
-                        iot_driver::keymap::set_key(kb, MatrixPos::new(*pos), l, &KeyAction::from_config_bytes(*raw))?;
+        // Problems of the last pass, and of changes no pass can make.
+        let mut failed = Vec::new();
+        let mut never = Vec::new();
+        // Writes the keyboard dropped are made again, in up to RESTORE_PASSES passes.
+        for pass in 0..RESTORE_PASSES {
+            failed.clear();
+            // The base layer as it is on the keyboard while restoring, so no write can
+            // remove the last Fn key, even if an earlier write that adds one failed.
+            let mut base_now: Vec<[u8; 4]> = cur.keymap.as_ref().map(|k| k.base.iter().map(|s| s.raw).collect()).unwrap_or_default();
+            // Fn-layer keys go in together, first: not after a color slot or macro
+            // upload (see write_fn_keys).
+            let fn_keys: Vec<(u8, [u8; 4])> = changes
+                .iter()
+                .filter_map(|c| match c {
+                    Change::Key { pos, layer: KeyLayer::Fn, raw } => Some((*pos, *raw)),
+                    _ => None,
+                })
+                .collect();
+            if !fn_keys.is_empty() {
+                self.send(Event::Progress(format!("Restoring the Fn layer ({} key{})…", fn_keys.len(), if fn_keys.len() == 1 { "" } else { "s" })));
+                if let Err(e) = self.write_fn_keys(backup.profile, &fn_keys) {
+                    match e.downcast_ref::<FnWriteError>() {
+                        // Nothing more is written when the keyboard may be on another profile.
+                        Some(FnWriteError::WrongProfile(_)) => return Err(e),
+                        // About another profile: a later pass doesn't make it right.
+                        Some(FnWriteError::OtherProfile(_)) => never.push(format!("Fn layer: {e:#}")),
+                        None => failed.push(format!("Fn layer: {e:#}")),
                     }
-                    Change::SnapTapClear(k) => kb.clear_snaptap(*k)?,
-                    Change::SnapTapPair(a, b) => kb.set_snaptap_pair(*a, *b)?,
-                    Change::ColorSlot { slot, data } => kb.upload_userpic(*slot, data)?,
-                    Change::Macro(m) => write_macro(kb, m)?,
-                    Change::NotRestorable(_) => return Err(anyhow!("can't be restored by this app")),
-                    // Counted after the restore, when it is read again.
-                    Change::Unreadable(_) => {}
-                }
-                Ok(())
-            })());
-            if let (Ok(()), Change::Key { pos, layer: KeyLayer::Base, raw }) = (&r, ch) {
-                if let Some(slot) = base_now.get_mut(*pos as usize) {
-                    *slot = *raw;
                 }
             }
-            if ch.touches_magnetism() {
-                std::thread::sleep(Duration::from_millis(60));
+            for (n, ch) in changes.iter().enumerate() {
+                if matches!(ch, Change::Key { layer: KeyLayer::Fn, .. }) {
+                    continue;
+                }
+                let step = if pass == 0 { "Restoring" } else { "Restoring again" };
+                self.send(Event::Progress(format!("{step} {}/{}: {}", n + 1, changes.len(), ch.describe(&cur))));
+                let last_fn = match ch {
+                    Change::Key { pos, layer: KeyLayer::Base, raw } => removes_last_fn(&base_now, &named, *pos, *raw),
+                    _ => false,
+                };
+                let triggers = if last_fn {
+                    Some(Err(anyhow!("skipped, it would leave no Fn key")))
+                } else if let Change::Triggers(keys) = ch {
+                    Some(self.write_triggers(keys))
+                } else {
+                    None
+                };
+                let kb = self.kb()?;
+                let r: Result<()> = triggers.unwrap_or_else(|| (|| {
+                    match ch {
+                        Change::Profile(_) => {}
+                        Change::Led(l) => l.write(kb)?,
+                        Change::Rate(hz) => kb.set_polling_rate(*hz)?,
+                        Change::Debounce(ms) => kb.set_debounce(*ms)?,
+                        Change::Options(o) => kb.set_kb_options(&(*o).into())?,
+                        Change::Sleep(sl) => kb.set_sleep_time(&monsgeek_keyboard::SleepTimeSettings {
+                            idle_bt: sl.idle_bt,
+                            idle_24g: sl.idle_24g,
+                            deep_bt: sl.deep_bt,
+                            deep_24g: sl.deep_24g,
+                        })?,
+                        Change::Triggers(_) => {} // written below, it needs the whole device
+                        Change::Key { pos, raw, .. } => {
+                            iot_driver::keymap::set_key(kb, MatrixPos::new(*pos), Layer::Base, &KeyAction::from_config_bytes(*raw))?;
+                        }
+                        Change::SnapTapClear(k) => kb.clear_snaptap(*k)?,
+                        Change::SnapTapPair(a, b) => kb.set_snaptap_pair(*a, *b)?,
+                        Change::ColorSlot { slot, data } => kb.upload_userpic(*slot, data)?,
+                        Change::Macro(m) => write_macro(kb, m)?,
+                        Change::NotRestorable(_) => return Err(anyhow!("can't be restored by this app")),
+                        // Counted after the restore, when it is read again.
+                        Change::Unreadable(_) => {}
+                    }
+                    Ok(())
+                })());
+                if let (Ok(()), Change::Key { pos, layer: KeyLayer::Base, raw }) = (&r, ch) {
+                    if let Some(slot) = base_now.get_mut(*pos as usize) {
+                        *slot = *raw;
+                    }
+                }
+                if ch.touches_magnetism() {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                if matches!(ch, Change::ColorSlot { .. } | Change::Macro(_)) {
+                    std::thread::sleep(UPLOAD_SETTLE);
+                }
+                if let Err(e) = r {
+                    let problem = format!("{}: {e:#}", ch.describe(&cur));
+                    if matches!(ch, Change::NotRestorable(_)) { never.push(problem) } else { failed.push(problem) }
+                }
             }
-            if let Err(e) = r {
-                failed.push(format!("{}: {e:#}", ch.describe(&cur)));
+            std::thread::sleep(MAGNETISM_SETTLE);
+            self.refresh()?;
+            let now = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
+            cur = self.with_extras(now, backup);
+            changes = crate::restore::plan(&cur, backup)
+                .into_iter()
+                .filter(|c| !matches!(c, Change::NotRestorable(_) | Change::Unreadable(_)))
+                .collect();
+            if changes.is_empty() {
+                break;
             }
         }
-        std::thread::sleep(MAGNETISM_SETTLE);
-        self.refresh()?;
-        let now = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
-        let now = self.with_extras(now, backup);
+        failed.append(&mut never);
+        let now = cur;
         let left: Vec<Change> = crate::restore::plan(&now, backup)
             .into_iter()
             .filter(|c| !matches!(c, Change::NotRestorable(_)))
@@ -1589,7 +1832,7 @@ impl Worker {
     /// and macros. Fails unless every part of every profile could be read. The keyboard
     /// goes back to the profile it was on.
     fn backup_all_profiles(&mut self) -> Result<Vec<PathBuf>> {
-        let home = self.kb()?.get_profile()?.get();
+        let home = stable_profile(self.kb()?)?.get();
         self.send(Event::Progress("Backing up the color slots and macros…".into()));
         let colors = self.read_colors().context("reading the color slots")?;
         let macros = self.read_macros().context("reading the macros")?;
@@ -1597,7 +1840,7 @@ impl Worker {
         let read = (|| -> Result<()> {
             for p in 0..Profile::COUNT {
                 self.send(Event::Progress(format!("Backing up profile {}/{}…", p + 1, Profile::COUNT)));
-                if self.kb()?.get_profile()?.get() != p {
+                if stable_profile(self.kb()?)?.get() != p {
                     let profile = Profile::try_from(p).map_err(|_| anyhow!("bad profile {p}"))?;
                     self.kb()?.set_profile(profile)?;
                     std::thread::sleep(MAGNETISM_SETTLE);

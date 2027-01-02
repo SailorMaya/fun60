@@ -1,0 +1,50 @@
+/* The fnky60 colors (Settings → App → Colors), after mayaya.moe: #121212 ground,
+   #1e1e1e cards, pink #EEC1EB with dark text. The other choices leave colors to
+   the desktop or a GTK theme; style.css only uses the theme's colors. */
+@define-color accent_bg_color #EEC1EB;
+@define-color accent_fg_color #121212;
+@define-color accent_color #EEC1EB;
+@define-color window_bg_color #121212;
+@define-color window_fg_color #eeeeee;
+@define-color view_bg_color #121212;
+@define-color card_bg_color #1e1e1e;
+
+:root {
+  --accent-bg-color: #EEC1EB;
+  --accent-fg-color: #121212;
+  --accent-color: #EEC1EB;
+  --window-bg-color: #121212;
+  --window-fg-color: #eeeeee;
+  --view-bg-color: #121212;
+  --headerbar-bg-color: #121212;
+  --sidebar-bg-color: #171717;
+  --secondary-sidebar-bg-color: #171717;
+  /* The same when the window isn't focused (libadwaita uses its own grey then). */
+  --headerbar-backdrop-color: #121212;
+  --sidebar-backdrop-color: #171717;
+  --secondary-sidebar-backdrop-color: #171717;
+  --card-bg-color: #1e1e1e;
+  --popover-bg-color: #1e1e1e;
+  --dialog-bg-color: #1e1e1e;
+  --border-color: #2a2a2a;
+  --success-color: #8be0a4;
+  /* Red, not pink, for things that delete or reset. */
+  --destructive-bg-color: #5c2330;
+  --destructive-fg-color: #ffd6dc;
+  --destructive-color: #ff8fa3;
+}
+
+scale slider { background: #eeeeee; }
+
+banner > revealer > widget {
+  background: #2a2128;
+  color: #eeeeee;
+}
+
+button.destructive-action { background: #5c2330; color: #ffd6dc; }
+button.destructive-action:hover { background: #6e2a3a; }
+button.destructive-action:disabled { background: alpha(#5c2330, 0.4); color: alpha(#ffd6dc, 0.5); }
+
+/* No rules here for things style.css gives states (hover, pressed, connected):
+   this sheet is loaded above it, and in GTK that wins over a more specific rule. */
+.device-card.off .device-icon { background: #2a2a2a; color: #8f8f8f; }

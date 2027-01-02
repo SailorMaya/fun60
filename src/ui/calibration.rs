@@ -11,7 +11,6 @@ use crate::calibrate::CalState;
 use crate::device::Cmd;
 use crate::keyboard_view::KeyboardView;
 
-const DONE: (f64, f64, f64) = (0.89, 0.62, 0.84);
 const TODO: (f64, f64, f64) = (0.30, 0.30, 0.32);
 
 #[derive(Clone)]
@@ -125,8 +124,9 @@ impl Calibration {
     }
 
     fn paint(&self, done: &[u8]) {
+        let accent = self.view.accent();
         for &(i, pos) in self.keys.borrow().iter() {
-            self.view.set_color(i, Some(if done.contains(&pos) { DONE } else { TODO }));
+            self.view.set_color(i, Some(if done.contains(&pos) { accent } else { TODO }));
         }
         self.view.redraw();
     }

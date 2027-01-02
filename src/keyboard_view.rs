@@ -48,7 +48,83 @@ impl Frame {
         Self::case_h(Self::new(w).u).ceil() as i32
     }
 }
-const PINK: (f64, f64, f64) = (0.933, 0.757, 0.922);
+pub type Rgb = (f64, f64, f64);
+
+/// The theme's colors the keyboard is drawn in.
+#[derive(Clone, Copy)]
+struct Palette {
+    /// The card the keyboard sits on.
+    card: Rgb,
+    fg: Rgb,
+    accent: Rgb,
+    accent_fg: Rgb,
+}
+
+impl Default for Palette {
+    /// The fnky60 colors.
+    fn default() -> Self {
+        Self { card: (0.118, 0.118, 0.118), fg: (0.933, 0.933, 0.933), accent: (0.933, 0.757, 0.922), accent_fg: (0.071, 0.071, 0.071) }
+    }
+}
+
+impl Palette {
+    /// The colors of the theme `w` is drawn in.
+    fn of(w: &gtk::DrawingArea) -> Self {
+        let d = Self::default();
+        // Named colors are what themes define; GTK has no other way to read them yet.
+        #[allow(deprecated)]
+        let sc = w.style_context();
+        #[allow(deprecated)]
+        let look = |name: &str| sc.lookup_color(name);
+        let rgb = |c: gtk::gdk::RGBA| (c.red() as f64, c.green() as f64, c.blue() as f64);
+        let window = look("window_bg_color").map(rgb).unwrap_or(d.card);
+        // libadwaita's dark cards are see-through white over the window.
+        let card = look("card_bg_color").map_or(window, |c| mix(window, rgb(c), c.alpha() as f64));
+        Self {
+            card,
+            fg: rgb(w.color()),
+            accent: look("accent_bg_color").map(rgb).unwrap_or(d.accent),
+            accent_fg: look("accent_fg_color").map(rgb).unwrap_or(d.accent_fg),
+        }
+    }
+
+    fn dark(&self) -> bool {
+        lum(self.card) < 0.5
+    }
+}
+
+fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
+}
+
+fn lum(c: Rgb) -> f64 {
+    0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2
+}
+
+thread_local! {
+    /// Every keyboard on screen, to redraw when the colors change.
+    static VIEWS: RefCell<Vec<gtk::glib::WeakRef<gtk::DrawingArea>>> = const { RefCell::new(Vec::new()) };
+}
+
+impl KeyboardView {
+    /// The theme's accent color, for keys to stand out in.
+    pub fn accent(&self) -> Rgb {
+        Palette::of(&self.area).accent
+    }
+}
+
+/// Redraw every keyboard, after the theme changed.
+pub fn redraw_all() {
+    VIEWS.with(|v| {
+        v.borrow_mut().retain(|w| match w.upgrade() {
+            Some(a) => {
+                a.queue_draw();
+                true
+            }
+            None => false,
+        })
+    });
+}
 
 #[derive(Default)]
 struct State {
@@ -110,7 +186,8 @@ impl KeyboardView {
         view.set_key_names(&[]);
 
         let st = view.st.clone();
-        view.area.set_draw_func(move |_, cr, w, h| draw(&st.borrow(), cr, w as f64, h as f64));
+        view.area.set_draw_func(move |a, cr, w, h| draw(&st.borrow(), &Palette::of(a), cr, w as f64, h as f64));
+        VIEWS.with(|v| v.borrow_mut().push(view.area.downgrade()));
 
         let click = gtk::GestureClick::new();
         let v = view.clone();
@@ -293,7 +370,7 @@ fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 
-fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
+fn draw(st: &State, pal: &Palette, cr: &cairo::Context, w: f64, _h: f64) {
     let f = crate::ui::appearance::factor();
     let frame = Frame::new(w);
     // Smaller keys get smaller text, so labels still fit.
@@ -302,26 +379,45 @@ fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
     let small = pango::FontDescription::from_string(&format!("Sans Bold {:.1}", 7.5 * f * scale));
     let radius = (frame.u * 0.13).clamp(4.0, 8.0);
 
-    // The keyboard's case, with a lighter edge.
+    // Shades of the card and text colors. On dark themes the case is darker than
+    // the card and the keys a little lighter; on light ones the case is a light grey
+    // and the keys are the card's color. (The fnky60 colors give the same greys as before.)
+    let (card, fg) = (pal.card, pal.fg);
+    let towards = |t: f64| mix(card, fg, t);
+    let (case, case_edge, key, dim_key, key_edge) = if pal.dark() {
+        (mix(card, (0.0, 0.0, 0.0), 0.53), towards(0.15), towards(0.04), mix(card, (0.0, 0.0, 0.0), 0.15), towards(0.1))
+    } else {
+        (towards(0.08), towards(0.2), card, towards(0.03), towards(0.18))
+    };
+    let (label, dim_label, sub_label) = (fg, towards(0.54), towards(0.66));
+
+    // The keyboard's case, with an edge.
     let (cw, ch) = (Frame::case_w(frame.u), Frame::case_h(frame.u));
     rounded(cr, frame.x + 0.5, frame.y + 0.5, cw - 1.0, ch - 1.0, radius + CASE_PAD * 0.8);
-    cr.set_source_rgb(0.055, 0.055, 0.055);
+    cr.set_source_rgb(case.0, case.1, case.2);
     let _ = cr.fill_preserve();
-    cr.set_source_rgb(0.24, 0.24, 0.24);
+    cr.set_source_rgb(case_edge.0, case_edge.1, case_edge.2);
     cr.set_line_width(1.0);
     let _ = cr.stroke();
 
     for (i, k) in st.keys.iter().enumerate() {
         let (x, y, kw, kh) = geometry(frame, k);
         let configurable = k.pos.is_some();
-        let bg = st.colors[i].unwrap_or(if configurable { (0.15, 0.15, 0.15) } else { (0.10, 0.10, 0.10) });
-        let lum = 0.2126 * bg.0 + 0.7152 * bg.1 + 0.0722 * bg.2;
-        let fg = if lum > 0.5 { (0.07, 0.07, 0.07) } else if configurable { (0.93, 0.93, 0.93) } else { (0.56, 0.56, 0.56) };
+        let lit = st.colors[i];
+        let bg = lit.unwrap_or(if configurable { key } else { dim_key });
+        let bright = lum(bg) > 0.5;
+        // Lit keys get black or white text; plain keys the theme's.
+        let fg = match (lit, bright) {
+            (Some(_), true) => (0.07, 0.07, 0.07),
+            (Some(_), false) => (0.93, 0.93, 0.93),
+            (None, _) if configurable => label,
+            (None, _) => dim_label,
+        };
 
         rounded(cr, x, y, kw, kh, radius);
         cr.set_source_rgb(bg.0, bg.1, bg.2);
         let _ = cr.fill_preserve();
-        cr.set_source_rgb(0.2, 0.2, 0.2);
+        cr.set_source_rgb(key_edge.0, key_edge.1, key_edge.2);
         cr.set_line_width(1.0);
         let _ = cr.stroke();
 
@@ -332,13 +428,13 @@ fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
             rounded(cr, x, y, kw, kh, radius);
             cr.clip();
             cr.rectangle(x, y + kh * (1.0 - fill), kw, kh * fill);
-            cr.set_source_rgba(PINK.0, PINK.1, PINK.2, 0.45);
+            cr.set_source_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.45);
             let _ = cr.fill();
             cr.restore().ok();
         }
         if let Some(m) = st.markers[i] {
             cr.save().ok();
-            cr.set_source_rgb(PINK.0, PINK.1, PINK.2);
+            cr.set_source_rgb(pal.accent.0, pal.accent.1, pal.accent.2);
             cr.set_line_width(2.0);
             cr.set_dash(&[4.0, 3.0], 0.0);
             // Depth is drawn from the bottom up, so the line is measured from the bottom too.
@@ -350,13 +446,14 @@ fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
         }
 
         if st.selected.contains(&i) {
-            // Dark under pink, so the outline also shows on pink keys.
+            // The accent's text color inside the accent, so the outline also shows on
+            // keys lit in the accent color.
             rounded(cr, x + 2.5, y + 2.5, kw - 5.0, kh - 5.0, (radius - 2.0).max(2.0));
-            cr.set_source_rgb(0.07, 0.07, 0.07);
+            cr.set_source_rgb(pal.accent_fg.0, pal.accent_fg.1, pal.accent_fg.2);
             cr.set_line_width(2.0);
             let _ = cr.stroke();
             rounded(cr, x + 1.0, y + 1.0, kw - 2.0, kh - 2.0, (radius - 1.0).max(2.0));
-            cr.set_source_rgb(PINK.0, PINK.1, PINK.2);
+            cr.set_source_rgb(pal.accent.0, pal.accent.1, pal.accent.2);
             cr.set_line_width(2.5);
             let _ = cr.stroke();
         }
@@ -384,7 +481,12 @@ fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
             l2.set_text(text);
             l2.set_width(((kw - 4.0) * pango::SCALE as f64) as i32);
             l2.set_alignment(pango::Alignment::Center);
-            let c = if *accent { PINK } else if lum > 0.5 { (0.2, 0.2, 0.2) } else { (0.66, 0.66, 0.66) };
+            let c = match (lit, bright) {
+                _ if *accent => pal.accent,
+                (None, _) => sub_label,
+                (Some(_), true) => (0.2, 0.2, 0.2),
+                (Some(_), false) => (0.66, 0.66, 0.66),
+            };
             cr.set_source_rgb(c.0, c.1, c.2);
             cr.move_to(x + 2.0, ty + lh as f64 + 1.0);
             pangocairo::functions::show_layout(cr, &l2);
@@ -456,7 +558,7 @@ mod tests {
             let cr = cairo::Context::new(&surf).unwrap();
             cr.set_source_rgb(0.118, 0.118, 0.118);
             cr.paint().unwrap();
-            draw(&st, &cr, w as f64, h as f64);
+            draw(&st, &Palette::default(), &cr, w as f64, h as f64);
             drop(cr);
             // Raw BGRA rows (cairo here has no PNG support): keyboard-<w>x<h>-<stride>.bgra
             let stride = surf.stride();

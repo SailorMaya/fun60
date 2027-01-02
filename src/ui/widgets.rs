@@ -102,12 +102,13 @@ impl DeviceCard {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         widget.add_css_class("device-card");
         let icon_box = gtk::Overlay::new();
-        let bubble = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let bubble = gtk::CenterBox::new();
+        bubble.set_orientation(gtk::Orientation::Vertical);
         bubble.add_css_class("device-icon");
         bubble.set_valign(gtk::Align::Center);
         let icon = gtk::Image::from_icon_name("input-keyboard-symbolic");
-        icon.set_valign(gtk::Align::Center);
-        bubble.append(&icon);
+        icon.set_halign(gtk::Align::Center);
+        bubble.set_center_widget(Some(&icon));
         icon_box.set_child(Some(&bubble));
         let dot = gtk::Box::new(gtk::Orientation::Vertical, 0);
         dot.add_css_class("device-dot");

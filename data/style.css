@@ -1,22 +1,4 @@
-/* mayaya.moe look: #121212 ground, #1e1e1e cards, pink #EEC1EB with dark text. */
-:root {
-  --accent-bg-color: #EEC1EB;
-  --accent-fg-color: #121212;
-  --accent-color: #EEC1EB;
-  --window-bg-color: #121212;
-  --window-fg-color: #eeeeee;
-  --view-bg-color: #121212;
-  --headerbar-bg-color: #121212;
-  --sidebar-bg-color: #171717;
-  --secondary-sidebar-bg-color: #171717;
-  --card-bg-color: #1e1e1e;
-  --popover-bg-color: #1e1e1e;
-  --dialog-bg-color: #1e1e1e;
-  /* Red, not pink, for things that delete or reset. */
-  --destructive-bg-color: #5c2330;
-  --destructive-fg-color: #ffd6dc;
-  --destructive-color: #ff8fa3;
-}
+/* Shapes and sizes. Colors come from the theme: the fnky60 colors are in colors.css. */
 
 .navigation-sidebar > row {
   border-radius: 999px;
@@ -26,8 +8,8 @@
 .navigation-sidebar > row:selected,
 .navigation-sidebar > row:selected label,
 .navigation-sidebar > row:selected image {
-  background: #EEC1EB;
-  color: #121212;
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
 }
 .navigation-sidebar > row:selected label,
 .navigation-sidebar > row:selected image { background: none; }
@@ -36,17 +18,11 @@ button.pill { padding: 6px 18px; }
 
 .keyboard-card { padding: 18px; }
 
-scale highlight { background: #EEC1EB; }
-scale slider { background: #eeeeee; }
+scale highlight { background: var(--accent-bg-color); }
 
 toggle-group toggle:checked {
-  background: #EEC1EB;
-  color: #121212;
-}
-
-banner > revealer > widget {
-  background: #2a2128;
-  color: #eeeeee;
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
 }
 
 button.action-chip {
@@ -55,13 +31,9 @@ button.action-chip {
   font-weight: 500;
 }
 button.action-chip.suggested-action {
-  background: #EEC1EB;
-  color: #121212;
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
 }
-
-button.destructive-action { background: #5c2330; color: #ffd6dc; }
-button.destructive-action:hover { background: #6e2a3a; }
-button.destructive-action:disabled { background: alpha(#5c2330, 0.4); color: alpha(#ffd6dc, 0.5); }
 
 /* The sidebar is one surface; the keyboard sits in a small card at its foot. */
 .navigation-sidebar { background: none; }
@@ -69,26 +41,26 @@ button.destructive-action:disabled { background: alpha(#5c2330, 0.4); color: alp
   margin: 10px;
   padding: 10px 12px;
   border-radius: 16px;
-  background: #1e1e1e;
-  border: 1px solid #2a2a2a;
+  background: var(--card-bg-color);
+  border: 1px solid var(--border-color);
 }
 .device-card .device-icon {
   min-width: 36px;
   min-height: 36px;
   border-radius: 999px;
-  background: #EEC1EB;
-  color: #121212;
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
 }
-.device-card.off .device-icon { background: #2a2a2a; color: #8f8f8f; }
+.device-card.off .device-icon { background: alpha(currentColor, 0.1); color: alpha(currentColor, 0.55); }
 .device-card .device-dot {
   min-width: 10px;
   min-height: 10px;
   border-radius: 999px;
-  background: #5a5a5a;
-  border: 2px solid #1e1e1e;
+  background: alpha(currentColor, 0.35);
+  border: 2px solid var(--card-bg-color);
 }
-.device-card .device-dot.on { background: #8be0a4; }
-.device-card .device-name { font-weight: 700; color: #eeeeee; }
+.device-card .device-dot.on { background: var(--success-color); }
+.device-card .device-name { font-weight: 700; }
 
 /* Number boxes in rows: a small pill with round − and + buttons. */
 row.spin spinbutton {
@@ -97,7 +69,7 @@ row.spin spinbutton {
   border: none;
   border-radius: 999px;
   box-shadow: none;
-  background: #262626;
+  background: alpha(currentColor, 0.08);
   border-spacing: 2px;
 }
 row.spin spinbutton > text {
@@ -115,9 +87,9 @@ row.spin spinbutton > button.image-button {
   padding: 0;
   border: none;
   border-radius: 999px;
-  background: #333333;
+  background: alpha(currentColor, 0.1);
   box-shadow: none;
 }
-row.spin spinbutton > button:hover { background: alpha(#EEC1EB, 0.35); }
-row.spin spinbutton > button:active { background: #EEC1EB; color: #121212; }
-row.spin spinbutton > button:disabled { background: #2a2a2a; }
+row.spin spinbutton > button:hover { background: color-mix(in srgb, var(--accent-bg-color) 35%, transparent); }
+row.spin spinbutton > button:active { background: var(--accent-bg-color); color: var(--accent-fg-color); }
+row.spin spinbutton > button:disabled { background: alpha(currentColor, 0.05); }

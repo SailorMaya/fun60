@@ -2,6 +2,8 @@
 name = "fnky60"
 version = "0.5.0"
 edition = "2024"
+# gtk4 0.11 and pango 0.22 need 1.92.
+rust-version = "1.92"
 license = "GPL-3.0-or-later"
 description = "GTK settings app for the MonsGeek FUN60 keyboard"
 

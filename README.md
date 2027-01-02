@@ -29,7 +29,7 @@ Until version 0.4.0 the app was called **fun60**. Installing fnky60 removes the 
 | Snap-Tap | pair keys so only the last pressed of the two counts |
 | Keymap | base and Fn layer, any key, media or firmware action; any key can be Fn (and the Fn key something else); back to default |
 | Macros | record keys or type text, 8 macros, put a macro on a key |
-| Settings | debounce, Windows/macOS mode, WASD swap, anti-mistouch, RT stability, sleep timers, calibration, factory reset, updates, interface size (80–200 %) |
+| Settings | debounce, Windows/macOS mode, WASD swap, anti-mistouch, RT stability, sleep timers, calibration, factory reset, updates, colors (fnky60 pink, your desktop's, or any installed GTK 4 theme), interface size (80–200 % or custom) |
 
 - **Every write is read back** from the keyboard, and the app tells you when a value didn't stick. After a key change the whole key table is compared, so a change to any other key shows up too.
 - **The Fn key can't be lost:** at least one key always stays Fn. A change that would leave none is refused, so the Fn layer (profiles, Bluetooth, lighting keys) stays reachable. Restore keeps that rule too.
@@ -65,10 +65,17 @@ makepkg -si
 
 ### From source
 
-Building needs Rust (cargo), GTK 4, libadwaita, protobuf (`protoc`), PipeWire, libpulse and clang. PipeWire and libpulse are only needed to link the driver library (its audio and screen features, which fnky60 doesn't use); the finished app doesn't load them. On Arch:
+You only need this to change the code: the one-line installer above gets the ready-made app.
+
+Building needs Rust 1.92 or newer, the protobuf compiler (`protoc`), clang, pkg-config, and the development files of GTK 4.16+, libadwaita 1.7+, PipeWire, libpulse, udev and OpenSSL. PipeWire and libpulse are only needed to link the driver library (its audio and screen features, which fnky60 doesn't use); the finished app doesn't load them. `./install.sh` checks all of this first and says what's missing.
 
 ```sh
-sudo pacman -S rust gtk4 libadwaita protobuf pipewire libpulse clang
+# Arch and CachyOS, EndeavourOS, Manjaro
+sudo pacman -S --needed rust protobuf clang pkgconf gtk4 libadwaita pipewire libpulse systemd-libs openssl
+# Fedora
+sudo dnf install cargo protobuf-compiler clang-devel pkgconf-pkg-config gtk4-devel libadwaita-devel pipewire-devel pulseaudio-libs-devel systemd-devel openssl-devel
+# Debian 13, Ubuntu 25.04 or newer (their Rust is too old: get it from https://rustup.rs)
+sudo apt install protobuf-compiler clang libclang-dev pkg-config libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev libpulse-dev libudev-dev libssl-dev
 ```
 
 Then:

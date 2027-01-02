@@ -56,8 +56,15 @@ fn main() -> gtk::glib::ExitCode {
     let app_id = if cfg!(debug_assertions) && std::env::var_os("FNKY60_DEMO").is_some() { format!("{APP_ID}.Demo") } else { APP_ID.to_string() };
     let app = adw::Application::builder().application_id(app_id).build();
     app.connect_startup(|_| {
-        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
         ui::appearance::load_app_css();
+        #[allow(unused_mut)]
+        let mut theme = update::Settings::load().theme;
+        // FNKY60_THEME=fnky60|system|gtk:<name> (debug builds): try colors without saving them.
+        #[cfg(debug_assertions)]
+        if let Ok(t) = std::env::var("FNKY60_THEME") {
+            theme = t;
+        }
+        ui::appearance::set_theme(ui::appearance::Theme::from_setting(&theme));
     });
     app.connect_activate(|app| {
         if let Some(w) = app.active_window() {

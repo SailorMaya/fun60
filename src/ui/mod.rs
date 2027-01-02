@@ -276,10 +276,12 @@ impl Ui {
         }
         match ev {
             Event::Searching(reason) => {
+                #[cfg(debug_assertions)]
+                RECONNECTED.with(|r| r.set(true));
                 self.main.set_visible_child_name("searching");
-                self.searching.set_description(Some(&format!(
-                    "{reason}\n\nConnect it with the USB cable or its 2.4 GHz receiver. This page updates by itself."
-                )));
+                let how = "Connect it with the USB cable or its 2.4 GHz receiver. This page updates by itself.";
+                let text = if reason.is_empty() { how.to_string() } else { format!("{reason}\n\n{how}") };
+                self.searching.set_description(Some(&text));
                 self.device_card.disconnected();
                 self.list.set_sensitive(false);
                 self.actuation.stop_live();
@@ -348,6 +350,12 @@ impl Ui {
 }
 
 #[cfg(debug_assertions)]
+thread_local! {
+    /// The keyboard went away since the start (the factoryreset self-test waits for it).
+    static RECONNECTED: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(debug_assertions)]
 impl Ui {
     /// Debug-only checks against a real keyboard, run once on the first snapshot.
     /// Every write here uses the value the keyboard already has.
@@ -360,6 +368,10 @@ impl Ui {
     /// FNKY60_SELFTEST=colors  save color slot 0 back unchanged
     /// FNKY60_SELFTEST=backup  make a backup (no writes to the keyboard)
     /// FNKY60_SELFTEST=backupall  the factory reset's backup of every profile, no reset
+    /// FNKY60_SELFTEST=factoryreset  a real factory reset (as the button does), then what it changed
+    /// FNKY60_SELFTEST=fnedit  profile 3's Fn+1 to F1 and back to FNKY60_RESTORE_STAMP's
+    ///                        (Fn writes on another profile)
+    /// FNKY60_SELFTEST=restoreall  restore FNKY60_RESTORE_STAMP's profile files (after factoryreset)
     ///                        (switches through the profiles and back)
     /// FNKY60_SELFTEST=fnremap Fn key to Caps Lock and back, then the last-Fn-key check
     /// FNKY60_SELFTEST=restore change Esc's RT press distance, then restore the newest backup
@@ -374,9 +386,20 @@ impl Ui {
         use crate::device::KeyLayer;
         thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
         let Ok(mode) = std::env::var("FNKY60_SELFTEST") else { return };
-        if DONE.with(|d| d.replace(true)) {
+        // The state before "factoryreset", compared with the keyboard once it's back.
+        thread_local!(static BEFORE: RefCell<Option<Box<Snapshot>>> = const { RefCell::new(None) });
+        if DONE.with(|d| d.get()) {
+            // Only once it reconnected: the backup sends snapshots before the reset too.
+            if RECONNECTED.with(|r| r.get())
+                && let Some(before) = BEFORE.with(|b| b.borrow_mut().take())
+            {
+                eprintln!("self-test: back after the reset (profile {}); what differs from before the reset:", s.profile + 1);
+                self.ctx.send_always(Cmd::PlanRestore(before));
+                self.ctx.send_always(Cmd::Ping);
+            }
             return;
         }
+        DONE.with(|d| d.set(true));
         let esc = |layer: KeyLayer| {
             if let Some(k) = s.slot(1, layer) {
                 eprintln!("self-test: Esc {layer:?} = {}", k.action);
@@ -400,6 +423,54 @@ impl Ui {
             }
             "backup" => self.ctx.send_always(Cmd::Backup),
             "backupall" => self.ctx.send_always(Cmd::BackupAllProfiles),
+            "factoryreset" => {
+                // What the Factory reset button does (backup of every profile, reset,
+                // reconnect), then what the reset changed. Restore with "restoreall".
+                eprintln!("self-test: factory reset, on profile {}", s.profile + 1);
+                BEFORE.with(|b| *b.borrow_mut() = Some(Box::new(s.clone())));
+                self.ctx.send_always(Cmd::FactoryReset);
+            }
+            "fnedit" => {
+                // Fn+1 on profile 3 to F1 and back, through the Keymap page's command: on
+                // the FUN60 such writes can bring in profile 1's Fn table (write_fn_keys).
+                let pos = s.key_names.iter().position(|k| k == "1").map(|p| p as u8);
+                // FNKY60_RESTORE_STAMP=<stamp>: Fn+1 goes back to <stamp>_profile3.json's.
+                let stamp = std::env::var("FNKY60_RESTORE_STAMP").unwrap_or_default();
+                let f = crate::device::backup_dir().join(format!("{stamp}_profile3.json"));
+                let b = std::fs::read_to_string(&f).ok().and_then(|j| serde_json::from_str::<Snapshot>(&j).ok());
+                let (Some(pos), Some(b)) = (pos, b) else {
+                    eprintln!("self-test: fnedit needs key 1 and {}", f.display());
+                    return;
+                };
+                let Some(orig) = b.slot(pos, KeyLayer::Fn).map(|k| k.action.clone()) else { return };
+                eprintln!("self-test: profile 3 Fn+1 to F1, then back to {orig}");
+                self.ctx.send_always(Cmd::SetProfile(2));
+                self.ctx.send_always(Cmd::SetKey { pos, layer: KeyLayer::Fn, action: "F1".into() });
+                self.ctx.send_always(Cmd::SetKey { pos, layer: KeyLayer::Fn, action: orig });
+                self.ctx.send_always(Cmd::SetProfile(s.profile));
+                self.ctx.send_always(Cmd::Ping);
+            }
+            "restoreall" => {
+                // FNKY60_RESTORE_STAMP=<stamp>: restore <stamp>_profile1..4.json, the
+                // current profile last so the keyboard ends on it.
+                let Ok(stamp) = std::env::var("FNKY60_RESTORE_STAMP") else {
+                    eprintln!("self-test: restoreall needs FNKY60_RESTORE_STAMP");
+                    return;
+                };
+                let mut order: Vec<u8> = (0..4).filter(|&p| p != s.profile).collect();
+                order.push(s.profile);
+                for p in order {
+                    let f = crate::device::backup_dir().join(format!("{stamp}_profile{}.json", p + 1));
+                    match std::fs::read_to_string(&f).ok().and_then(|j| serde_json::from_str::<Snapshot>(&j).ok()) {
+                        Some(b) => {
+                            eprintln!("self-test: restoring {}", f.display());
+                            self.ctx.send_always(Cmd::Restore(Box::new(b)));
+                        }
+                        None => eprintln!("self-test: couldn't read {}", f.display()),
+                    }
+                }
+                self.ctx.send_always(Cmd::Ping);
+            }
             "macro2" => {
                 // Macro 2 (slot 2) must be empty: save "hi", check it reads back, delete it.
                 use crate::device::{Macro, MacroStep};

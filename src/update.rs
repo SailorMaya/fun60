@@ -144,6 +144,13 @@ pub struct Settings {
     /// Interface size in percent (text and everything sized by it).
     #[serde(default = "hundred")]
     pub ui_scale: u32,
+    /// Colors: "fnky60", "system", or "gtk:<theme name>" (see ui::appearance::Theme).
+    #[serde(default = "app_theme")]
+    pub theme: String,
+}
+
+fn app_theme() -> String {
+    "fnky60".into()
 }
 
 fn hundred() -> u32 {
@@ -156,7 +163,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { check_updates: true, ui_scale: 100 }
+        Self { check_updates: true, ui_scale: 100, theme: app_theme() }
     }
 }
 

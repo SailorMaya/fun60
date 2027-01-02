@@ -18,6 +18,8 @@ readonly RAW=https://raw.githubusercontent.com/SailorMaya/fnky60/master
 readonly RULE='SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3151", TAG+="uaccess"'
 readonly RULE_FILE=/etc/udev/rules.d/70-fnky60.rules
 readonly DESKTOP=io.github.SailorMaya.Fnky60.desktop
+# Oldest Rust that builds it: rust-version in Cargo.toml.
+readonly RUST_MIN=1.92
 
 fail() {
   echo "$1" >&2
@@ -96,9 +98,68 @@ remove_old_name() {
   echo "Removed the old fun60 from ~/.local: the app is called fnky60 now."
 }
 
+# The command that installs everything the build needs, on this system.
+build_deps_command() {
+  local id=""
+  [ -r /etc/os-release ] && id=$(. /etc/os-release && echo " ${ID:-} ${ID_LIKE:-} ")
+  case "$id" in
+    *" arch "*) echo "sudo pacman -S --needed rust protobuf clang pkgconf gtk4 libadwaita pipewire libpulse systemd-libs openssl" ;;
+    *" debian "* | *" ubuntu "*) echo "sudo apt install protobuf-compiler clang libclang-dev pkg-config libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev libpulse-dev libudev-dev libssl-dev" ;;
+    *" fedora "*) echo "sudo dnf install cargo protobuf-compiler clang-devel pkgconf-pkg-config gtk4-devel libadwaita-devel pipewire-devel pulseaudio-libs-devel systemd-devel openssl-devel" ;;
+    *" suse "* | *" opensuse "*) echo "sudo zypper install cargo protobuf-devel clang-devel pkg-config gtk4-devel libadwaita-devel pipewire-devel libpulse-devel libudev-devel libopenssl-devel" ;;
+  esac
+}
+
+# Stops before cargo starts if something the build needs is missing: cargo's own
+# error comes from deep inside a dependency and doesn't say what to install.
+check_build_deps() {
+  local missing=() lib
+  local have
+  if ! command -v cargo >/dev/null; then
+    missing+=("Rust $RUST_MIN or newer, from your system's packages or https://rustup.rs")
+  else
+    have=$(cargo --version | cut -d ' ' -f 2)
+    if [ "$(printf '%s\n' "$RUST_MIN" "${have%%-*}" | sort -V | head -n 1)" != "$RUST_MIN" ]; then
+      missing+=("Rust $RUST_MIN or newer (this has $have): rustup update, or https://rustup.rs")
+    fi
+  fi
+  command -v protoc >/dev/null || missing+=("protobuf compiler (protoc)")
+  # Not grep -q: it stops reading early, ldconfig then dies of SIGPIPE and, with
+  # pipefail, the check fails even though libclang is there.
+  command -v clang >/dev/null || ldconfig -p 2>/dev/null | grep 'libclang[-.0-9]*\.so' >/dev/null || missing+=("clang (libclang)")
+  if command -v pkg-config >/dev/null; then
+    # Library and the oldest version the build takes (0: any).
+    local need
+    for need in gtk4:4.16 libadwaita-1:1.7 libpipewire-0.3:0 libpulse:0 libpulse-simple:0 libudev:0 openssl:0; do
+      lib=${need%%:*}
+      local min=${need#*:}
+      if ! pkg-config --exists "$lib"; then
+        missing+=("$lib (development files)")
+      elif [ "$min" != 0 ] && ! pkg-config --atleast-version="$min" "$lib"; then
+        missing+=("$lib $min or newer (this has $(pkg-config --modversion "$lib"))")
+      fi
+    done
+  else
+    missing+=("pkg-config")
+  fi
+  [ ${#missing[@]} -eq 0 ] && return 0
+  echo "Building fnky60 needs some things this system doesn't have yet:" >&2
+  printf '  %s\n' "${missing[@]}" >&2
+  local cmd
+  cmd=$(build_deps_command)
+  if [ -n "$cmd" ]; then
+    echo "To install them:" >&2
+    echo "  $cmd" >&2
+  else
+    echo "See $REPO#from-source for what to install." >&2
+  fi
+  echo "Or skip building and install the ready-made app instead:" >&2
+  fail "  curl -fsSL $RAW/install.sh | bash"
+}
+
 from_clone() {
   cd "$1"
-  command -v cargo >/dev/null || fail "Building needs Rust (cargo). See $REPO#requirements"
+  check_build_deps
   cargo install --path . --root "$HOME/.local" --locked
   install -Dm644 "data/$DESKTOP" "$HOME/.local/share/applications/$DESKTOP"
   update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
