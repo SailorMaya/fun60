@@ -1355,6 +1355,13 @@ impl Worker {
         self.refresh()
     }
 
+    /// The active profile's base layer as the keyboard has it, one entry per matrix position.
+    fn base_table(&self) -> Result<Vec<[u8; 4]>> {
+        let kb = self.kb()?;
+        let bytes = kb.get_keymatrix(kb.active_profile(), monsgeek_transport::protocol::KeymatrixLayer::BASE, 8)?;
+        Ok(bytes.as_chunks::<4>().0.to_vec())
+    }
+
     /// The Fn table (Windows) of profile `p`, one entry per matrix position.
     fn fn_table(&self, p: u8) -> Result<Vec<[u8; 4]>> {
         let profile = Profile::try_from(p).map_err(|_| anyhow!("bad profile {p}"))?;
@@ -1520,7 +1527,8 @@ impl Worker {
         for pass in 0..RESTORE_PASSES {
             failed.clear();
             // The base layer as it is on the keyboard while restoring, so no write can
-            // remove the last Fn key, even if an earlier write that adds one failed.
+            // remove the last Fn key. Read again from the keyboard before any write that
+            // takes Fn off a key (see below).
             let mut base_now: Vec<[u8; 4]> = cur.keymap.as_ref().map(|k| k.base.iter().map(|s| s.raw).collect()).unwrap_or_default();
             // Fn-layer keys go in together, first: not after a color slot or macro
             // upload (see write_fn_keys).
@@ -1549,12 +1557,24 @@ impl Worker {
                 }
                 let step = if pass == 0 { "Restoring" } else { "Restoring again" };
                 self.send(Event::Progress(format!("{step} {}/{}: {}", n + 1, changes.len(), ch.describe(&cur))));
-                let last_fn = match ch {
-                    Change::Key { pos, layer: KeyLayer::Base, raw } => removes_last_fn(&base_now, &named, *pos, *raw),
-                    _ => false,
-                };
-                let triggers = if last_fn {
-                    Some(Err(anyhow!("skipped, it would leave no Fn key")))
+                let mut last_fn = None;
+                if let Change::Key { pos, layer: KeyLayer::Base, raw } = ch {
+                    // Taking Fn off a key: first read what the keyboard has. A write that
+                    // made another key Fn reports success even when the keyboard dropped
+                    // it, so only a key that reads back as Fn counts.
+                    let is_fn = |r: [u8; 4]| KeyAction::from_config_bytes(r) == KeyAction::Fn;
+                    if base_now.get(*pos as usize).is_some_and(|&r| is_fn(r)) && !is_fn(*raw) {
+                        match self.base_table() {
+                            Ok(t) => base_now = t,
+                            Err(e) => last_fn = Some(format!("skipped, couldn't check that another key is Fn ({e:#})")),
+                        }
+                    }
+                    if last_fn.is_none() && removes_last_fn(&base_now, &named, *pos, *raw) {
+                        last_fn = Some("skipped, it would leave no Fn key".into());
+                    }
+                }
+                let triggers = if let Some(why) = last_fn {
+                    Some(Err(anyhow!(why)))
                 } else if let Change::Triggers(keys) = ch {
                     Some(self.write_triggers(keys))
                 } else {
