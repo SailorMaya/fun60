@@ -124,6 +124,39 @@ pub fn even_timing(steps: &mut [MacroStep], pause: u16) {
     }
 }
 
+/// Characters of `text` a text macro can't type (each once, in order). Macros type
+/// as a US-layout keyboard: no accents, no other scripts, no emoji.
+pub fn untypable(text: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    for ch in text.chars() {
+        if hid::char_to_hid(ch).is_none() && !out.contains(&ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// `steps`, with a release at the end for every key still held down.
+pub fn release_held(steps: &[MacroStep]) -> Vec<MacroStep> {
+    let mut out = steps.to_vec();
+    let mut down: Vec<u8> = Vec::new();
+    for s in steps {
+        if s.down {
+            if !down.contains(&s.code) {
+                down.push(s.code);
+            }
+        } else {
+            down.retain(|&c| c != s.code);
+        }
+    }
+    // The last pressed first, like letting go of a shortcut.
+    for code in down.into_iter().rev() {
+        out.push(MacroStep { code, down: false, delay: 0 });
+    }
+    out
+}
+
+/// The keys `text` types (characters `untypable` lists are left out).
 pub fn from_text(text: &str, delay: u16) -> Vec<MacroStep> {
     let mut out = Vec::new();
     for ch in text.chars() {
@@ -260,6 +293,24 @@ mod tests {
         let steps = from_text("Hi there!", 20);
         assert!(balanced(&steps));
         assert_eq!(text_preview(&steps).as_deref(), Some("Hi there!"));
+    }
+
+    #[test]
+    fn untypable_characters_are_named() {
+        assert_eq!(untypable("Hi there!\n"), Vec::<char>::new());
+        assert_eq!(untypable("café über é"), vec!['é', 'ü']);
+    }
+
+    #[test]
+    fn held_keys_are_released() {
+        let st = |code, down| MacroStep { code, down, delay: 10 };
+        // Ctrl+C with neither let go.
+        let steps = [st(0xE0, true), st(0x06, true)];
+        let fixed = release_held(&steps);
+        assert!(balanced(&fixed));
+        assert_eq!(&fixed[2..], &[MacroStep { code: 0x06, down: false, delay: 0 }, MacroStep { code: 0xE0, down: false, delay: 0 }]);
+        let ok = [st(0x04, true), st(0x04, false)];
+        assert_eq!(release_held(&ok), ok.to_vec());
     }
 
     #[test]

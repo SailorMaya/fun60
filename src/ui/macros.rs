@@ -39,6 +39,8 @@ pub struct Macros {
     recorded: Rc<RefCell<Option<Vec<(u8, bool, u64)>>>>,
     /// The last read failed.
     failed: Rc<Cell<bool>>,
+    /// Characters of the last applied text that a macro can't type (left out).
+    skipped: Rc<RefCell<Vec<char>>>,
     list: adw::PreferencesGroup,
     list_rows: Rc<RefCell<Vec<gtk::Widget>>>,
     new_btn: gtk::Button,
@@ -114,7 +116,10 @@ impl Macros {
         editor.add(&rec_box);
 
         let opts = adw::PreferencesGroup::new();
-        let text = adw::EntryRow::builder().title("Or type the text it should type").show_apply_button(true).build();
+        let text = adw::EntryRow::builder()
+            .title("Or type the text it should type (as on a US keyboard)")
+            .show_apply_button(true)
+            .build();
         let delay = adw::SpinRow::builder()
             .title("Pause between keys")
             .subtitle("Milliseconds")
@@ -192,6 +197,7 @@ impl Macros {
             loaded: Rc::default(),
             recorded: Rc::default(),
             failed: Rc::default(),
+            skipped: Rc::default(),
             list,
             list_rows: Rc::default(),
             new_btn,
@@ -235,7 +241,7 @@ impl Macros {
         self.new_btn.connect_clicked(move |_| {
             let free = m.all.borrow().iter().find(|x| x.steps.is_empty()).map(|x| x.slot);
             match free {
-                Some(slot) => m.open(Macro { slot, repeat: 1, steps: Vec::new() }),
+                Some(slot) => m.open_checked(Macro { slot, repeat: 1, steps: Vec::new() }),
                 None => m.ctx.toast("All 8 macro slots are in use"),
             }
         });
@@ -249,10 +255,12 @@ impl Macros {
         });
         let m = self.clone();
         self.text.connect_apply(move |e| {
-            let steps = macros::from_text(&e.text(), m.delay.value() as u16);
+            let text = e.text();
+            let steps = macros::from_text(&text, m.delay.value() as u16);
             if let Some(x) = m.edit.borrow_mut().as_mut() {
                 x.steps = steps;
             }
+            *m.skipped.borrow_mut() = macros::untypable(&text);
             *m.recorded.borrow_mut() = None;
             m.refresh_editor();
         });
@@ -271,13 +279,10 @@ impl Macros {
         let m = self.clone();
         self.save.connect_clicked(move |_| {
             let Some(x) = m.edit.borrow().clone() else { return };
-            if m.macro_changed(&x) && !x.steps.is_empty() {
-                m.ctx.send_always(Cmd::SaveMacro(x.clone()));
-            }
-            // A new play mode goes to every key that already plays this macro.
-            let suffix = m.kind_suffix();
-            for u in m.kind_changes(x.slot) {
-                m.ctx.send_always(Cmd::SetKey { pos: u.pos, layer: u.layer, action: format!("Macro({}{suffix})", x.slot) });
+            if m.macro_changed(&x) && !x.steps.is_empty() && !macros::balanced(&x.steps) {
+                m.ask_unbalanced(x);
+            } else {
+                m.save_macro(x);
             }
         });
         let m = self.clone();
@@ -316,6 +321,84 @@ impl Macros {
             let Some(&pos) = m.view.selected_positions().first() else { return };
             m.ctx.send_always(Cmd::SetKey { pos, layer: m.layer(), action: format!("Macro({slot}{})", m.kind_suffix()) });
         });
+    }
+
+    /// Write the open macro (if it changed) and how its keys play it.
+    fn save_macro(&self, x: Macro) {
+        if self.macro_changed(&x) && !x.steps.is_empty() {
+            self.ctx.send_always(Cmd::SaveMacro(x.clone()));
+        }
+        // A new play mode goes to every key that already plays this macro.
+        let suffix = self.kind_suffix();
+        for u in self.kind_changes(x.slot) {
+            self.ctx.send_always(Cmd::SetKey { pos: u.pos, layer: u.layer, action: format!("Macro({}{suffix})", x.slot) });
+        }
+    }
+
+    /// Before saving a macro that leaves keys held down: let them go at its end, or
+    /// save it as it is only when asked to.
+    fn ask_unbalanced(&self, x: Macro) {
+        let held: Vec<String> = {
+            let fixed = macros::release_held(&x.steps);
+            fixed[x.steps.len()..].iter().map(|s| macros::key_name(s.code)).collect()
+        };
+        let dialog = adw::AlertDialog::builder()
+            .heading("Let go of the keys at the end?")
+            .body(format!(
+                "This macro presses {} and never lets go, so after it plays the computer sees {} held down until you press {} yourself.",
+                held.join(", "),
+                if held.len() == 1 { "it" } else { "them" },
+                if held.len() == 1 { "it" } else { "them" },
+            ))
+            .build();
+        dialog.add_responses(&[("cancel", "Cancel"), ("as-is", "Save as it is"), ("release", "Let go at the end")]);
+        dialog.set_response_appearance("as-is", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("release", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("release"));
+        dialog.set_close_response("cancel");
+        let m = self.clone();
+        dialog.connect_response(None, move |_, r| match r {
+            "release" => {
+                let mut fixed = x.clone();
+                fixed.steps = macros::release_held(&x.steps);
+                *m.recorded.borrow_mut() = None;
+                if let Some(e) = m.edit.borrow_mut().as_mut() {
+                    e.steps = fixed.steps.clone();
+                }
+                m.refresh_editor();
+                m.save_macro(fixed);
+            }
+            "as-is" => m.save_macro(x.clone()),
+            _ => {}
+        });
+        dialog.present(Some(&self.page));
+    }
+
+    /// Open `x`, first asking whether to drop the open macro's unsaved changes.
+    fn open_checked(&self, x: Macro) {
+        // A recording in progress is part of the open macro's changes.
+        self.record.set_active(false);
+        let open = self.edit.borrow().clone();
+        let unsaved = open.as_ref().filter(|e| !e.steps.is_empty() && self.macro_changed(e));
+        let Some(open) = unsaved else {
+            self.open(x);
+            return;
+        };
+        let dialog = adw::AlertDialog::builder()
+            .heading("Discard your changes?")
+            .body(format!("{} has changes that aren't saved on the keyboard yet.", macro_label(open.slot)))
+            .build();
+        dialog.add_responses(&[("cancel", "Keep editing"), ("discard", "Discard")]);
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let m = self.clone();
+        dialog.connect_response(None, move |_, r| {
+            if r == "discard" {
+                m.open(x.clone());
+            }
+        });
+        dialog.present(Some(&self.page));
     }
 
     fn kind_suffix(&self) -> &'static str {
@@ -399,6 +482,7 @@ impl Macros {
                 x.steps = steps;
             }
             *self.recorded.borrow_mut() = Some(r.events.clone());
+            self.skipped.borrow_mut().clear();
         }
         self.refresh_editor();
     }
@@ -438,6 +522,7 @@ impl Macros {
     fn open(&self, x: Macro) {
         self.record.set_active(false);
         *self.recorded.borrow_mut() = None;
+        self.skipped.borrow_mut().clear();
         self.repeat.set_value(x.repeat.max(1) as f64);
         self.text.set_text("");
         // Show how the keys with this macro play it now.
@@ -461,6 +546,15 @@ impl Macros {
         if !x.steps.is_empty() && !macros::balanced(&x.steps) {
             text.push_str("\n\nSome keys are never let go; the computer would see them held down.");
         }
+        let skipped = self.skipped.borrow();
+        if !skipped.is_empty() {
+            let chars: Vec<String> = skipped.iter().map(|c| format!("“{c}”")).collect();
+            text.push_str(&format!(
+                "\n\nLeft out, a macro can't type {}: it types as a US keyboard, without accents, other scripts or emoji.",
+                chars.join(" ")
+            ));
+        }
+        drop(skipped);
         if macros::uses_modifiers(&x.steps) && macros::input_method_running() {
             text.push_str(
                 "\n\nShift, Ctrl, Alt and Super in a macro don't reach apps while an input method (fcitx5 or IBus) runs: \
@@ -581,7 +675,7 @@ impl Macros {
             r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             let m = self.clone();
             let x2 = x.clone();
-            r.connect_activated(move |_| m.open(x2.clone()));
+            r.connect_activated(move |_| m.open_checked(x2.clone()));
             self.list.add(&r);
             rows.push(r.upcast());
         }
