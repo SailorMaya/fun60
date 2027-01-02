@@ -4,7 +4,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 
 use super::widgets::{keyboard_card, scale_row};
-use super::{Ctx, Debounce};
+use super::Ctx;
 use crate::device::{Cmd, Led, Snapshot};
 use crate::ledcolor;
 use crate::keyboard_view::KeyboardView;
@@ -118,7 +118,7 @@ impl Lighting {
             rainbow,
         };
 
-        let deb = Rc::new(Debounce::default());
+        let deb = ctx.debounce();
         let send = {
             let me = me.clone();
             let ctx = ctx.clone();
@@ -127,9 +127,9 @@ impl Lighting {
                 if ctx.syncing() {
                     return;
                 }
-                let led = me.current();
+                let cmd = ctx.for_profile(Cmd::SetLed(me.current()));
                 let ctx = ctx.clone();
-                deb.run(delay, move || ctx.send(Cmd::SetLed(led)));
+                deb.run(delay, move || ctx.send(cmd));
             }
         };
         let s = send.clone();

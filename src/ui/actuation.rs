@@ -60,6 +60,9 @@ pub struct Actuation {
     /// Key travel: last reading per key (when, mm), to settle keys whose last report got lost.
     travel: Rc<RefCell<HashMap<u8, (std::time::Instant, f32)>>>,
     settle: Rc<RefCell<Option<glib::SourceId>>>,
+    /// The Selected keys sliders' waiting changes: sent before the selection changes,
+    /// so a change is never dropped for one made to other keys.
+    per_key_pending: Rc<RefCell<Vec<Rc<Debounce>>>>,
 }
 
 impl Actuation {
@@ -168,6 +171,7 @@ impl Actuation {
             reverting: Rc::default(),
             travel: Rc::default(),
             settle: Rc::default(),
+            per_key_pending: Rc::default(),
         };
         me.wire();
         #[cfg(debug_assertions)]
@@ -242,18 +246,19 @@ impl Actuation {
 
     fn wire(&self) {
         let slider = |scale: &gtk::Scale, field: Field, what: &'static str, make: fn(u16) -> Cmd, now: fn(&KeyTrigger) -> u16| {
-            let deb = Rc::new(Debounce::default());
+            let deb = self.ctx.debounce();
             let me = self.clone();
             scale.connect_value_changed(move |s| {
                 if me.ctx.syncing() || me.reverting.get() {
                     return;
                 }
                 let Some(raw) = me.raw(s.value()) else { return };
+                let cmd = me.ctx.for_profile(make(raw));
                 let (me2, s) = (me.clone(), s.clone());
                 deb.run(600, move || {
                     let value = format!("{:.2} mm", s.value());
                     let (m, sc) = (me2.clone(), s.clone());
-                    me2.confirm_all(field, what, value, make(raw), move || {
+                    me2.confirm_all(field, what, value, cmd, move || {
                         // Back to what most keys have, without sending anything.
                         let snap = m.ctx.snap.borrow();
                         let back = snap.as_ref().and_then(|s| common_key(s).map(|c| s.mm(now(&c))));
@@ -280,7 +285,8 @@ impl Actuation {
             let on = r.is_active();
             let (m, sw) = (me.clone(), r.clone());
             let value = if on { "Rapid Trigger on".to_string() } else { "Rapid Trigger off".to_string() };
-            me.confirm_all(Field::Rapid, "Rapid Trigger setting", value, Cmd::SetRapidTriggerAll(on), move || {
+            let cmd = me.ctx.for_profile(Cmd::SetRapidTriggerAll(on));
+            me.confirm_all(Field::Rapid, "Rapid Trigger setting", value, cmd, move || {
                 m.reverting.set(true);
                 sw.set_active(!on);
                 m.reverting.set(false);
@@ -290,7 +296,8 @@ impl Actuation {
         // Selected keys: each control sends one change, applied by the device thread on
         // top of what the keyboard has then, so quick changes can't undo each other.
         let per_key = |scale: &gtk::Scale, make: fn(u16) -> KeyEdit| {
-            let deb = Rc::new(Debounce::default());
+            let deb = self.ctx.debounce();
+            self.per_key_pending.borrow_mut().push(deb.clone());
             let me = self.clone();
             scale.connect_value_changed(move |s| {
                 if me.ctx.syncing() || me.moving_own.get() {
@@ -301,8 +308,9 @@ impl Actuation {
                 if keys.is_empty() {
                     return;
                 }
+                let cmd = me.ctx.for_profile(Cmd::EditKeys(keys, make(raw)));
                 let ctx = me.ctx.clone();
-                deb.run(600, move || ctx.send(Cmd::EditKeys(keys, make(raw))));
+                deb.run(600, move || ctx.send(cmd));
             });
         };
         per_key(&self.own, KeyEdit::Press);
@@ -319,7 +327,7 @@ impl Actuation {
             }
             let keys = me.view.selected_positions();
             if !keys.is_empty() {
-                me.ctx.send(Cmd::EditKeys(keys, KeyEdit::Rapid(r.is_active())));
+                me.ctx.send(me.ctx.for_profile(Cmd::EditKeys(keys, KeyEdit::Rapid(r.is_active()))));
             }
         });
 
@@ -329,7 +337,7 @@ impl Actuation {
             let Some(like) = like else { return };
             let keys = me.view.selected_positions();
             if !keys.is_empty() {
-                me.ctx.send(Cmd::EditKeys(keys, KeyEdit::Like(like)));
+                me.ctx.send(me.ctx.for_profile(Cmd::EditKeys(keys, KeyEdit::Like(like))));
             }
         });
 
@@ -337,7 +345,13 @@ impl Actuation {
         self.show.connect_active_name_notify(move |_| me.refresh_view());
 
         let me = self.clone();
-        self.view.connect_selection_changed(move || me.selection_changed());
+        self.view.connect_selection_changed(move || {
+            // A change waiting for the keys selected before goes to those keys now.
+            for d in me.per_key_pending.borrow().iter() {
+                d.flush();
+            }
+            me.selection_changed();
+        });
 
         let me = self.clone();
         self.live.connect_active_notify(move |r| {

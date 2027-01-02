@@ -86,6 +86,9 @@ pub enum Cmd {
     SetKey { pos: u8, layer: KeyLayer, action: String },
     /// Put a key back to what its keycap says.
     ResetKey { pos: u8, layer: KeyLayer },
+    /// Run the command only while the keyboard is on this profile. For changes sent
+    /// after a delay: the profile may have changed meanwhile, on the keyboard or in the app.
+    OnProfile(u8, Box<Cmd>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1001,6 +1004,21 @@ impl Worker {
 
     fn handle(&mut self, cmd: Cmd) -> Result<()> {
         match cmd {
+            Cmd::OnProfile(p, cmd) => {
+                let live = stable_profile(self.kb()?)?.get();
+                // Edits are made on top of the last snapshot: it must be this profile's.
+                if self.snap.as_ref().is_none_or(|s| s.profile != live) {
+                    self.refresh()?;
+                }
+                if live != p {
+                    return Err(anyhow!(
+                        "The keyboard is on profile {} now, so a change meant for profile {} wasn't made",
+                        live + 1,
+                        p + 1
+                    ));
+                }
+                self.handle(*cmd)
+            }
             Cmd::SetProfile(p) => {
                 let profile = Profile::try_from(p).map_err(|_| anyhow!("bad profile {p}"))?;
                 self.kb()?.set_profile(profile)?;

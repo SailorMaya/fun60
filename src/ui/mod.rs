@@ -14,7 +14,7 @@ mod settings;
 pub mod widgets;
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -30,17 +30,57 @@ pub struct Ctx {
     syncing: Cell<bool>,
     pub snap: RefCell<Option<Snapshot>>,
     toasts: adw::ToastOverlay,
+    /// Every Debounce made by `debounce`, so waiting changes can be sent early.
+    pending: RefCell<Vec<Weak<Debounce>>>,
+    /// The window is waiting for the device thread to write the last changes.
+    closing: Cell<bool>,
 }
 
 impl Ctx {
     /// Send a write, unless the change came from filling in a snapshot.
     pub fn send(&self, cmd: Cmd) {
         if !self.syncing.get() {
-            let _ = self.tx.send(cmd);
+            self.send_always(cmd);
         }
     }
     pub fn send_always(&self, cmd: Cmd) {
+        // Changes still waiting on a timer belong to the profile they were made on:
+        // they go out before anything that switches profiles.
+        if matches!(cmd, Cmd::SetProfile(_) | Cmd::PlanRestore(_) | Cmd::Restore(_) | Cmd::FactoryReset) {
+            self.flush_pending();
+        }
         let _ = self.tx.send(cmd);
+    }
+    /// `cmd`, to be run only while the keyboard is on the profile shown now.
+    pub fn for_profile(&self, cmd: Cmd) -> Cmd {
+        match self.snap.borrow().as_ref() {
+            Some(s) => Cmd::OnProfile(s.profile, Box::new(cmd)),
+            None => cmd,
+        }
+    }
+    /// A Debounce whose waiting change `flush_pending` can send early.
+    pub fn debounce(&self) -> Rc<Debounce> {
+        let d = Rc::new(Debounce::default());
+        let mut all = self.pending.borrow_mut();
+        all.retain(|w| w.strong_count() > 0);
+        all.push(Rc::downgrade(&d));
+        d
+    }
+    /// Send every change still waiting on a timer now. True if there was one.
+    pub fn flush_pending(&self) -> bool {
+        let all: Vec<Rc<Debounce>> = self.pending.borrow().iter().filter_map(Weak::upgrade).collect();
+        let mut any = false;
+        for d in all {
+            any |= d.flush();
+        }
+        any
+    }
+    /// Forget the waiting changes (the keyboard went away: they can't be made).
+    fn drop_pending(&self) {
+        let all: Vec<Rc<Debounce>> = self.pending.borrow().iter().filter_map(Weak::upgrade).collect();
+        for d in all {
+            d.cancel();
+        }
     }
     pub fn syncing(&self) -> bool {
         self.syncing.get()
@@ -80,7 +120,14 @@ pub fn build(app: &adw::Application) {
     let tx = crate::device::spawn(ev_tx);
 
     let toasts = adw::ToastOverlay::new();
-    let ctx = Rc::new(Ctx { tx, syncing: Cell::new(false), snap: RefCell::new(None), toasts: toasts.clone() });
+    let ctx = Rc::new(Ctx {
+        tx,
+        syncing: Cell::new(false),
+        snap: RefCell::new(None),
+        toasts: toasts.clone(),
+        pending: RefCell::default(),
+        closing: Cell::new(false),
+    });
 
     let overview = overview::Overview::new(ctx.clone());
     let lighting = lighting::Lighting::new(ctx.clone());
@@ -222,9 +269,22 @@ pub fn build(app: &adw::Application) {
         let actuation = actuation.clone();
         let a = actuation.clone();
         window.connect_is_active_notify(move |w| a.window_active(w.is_active()));
-        window.connect_close_request(move |_| {
+        window.connect_close_request(move |w| {
             actuation.stop_live();
             ctx.send_always(Cmd::Depth(false));
+            if ctx.closing.get() {
+                return glib::Propagation::Proceed;
+            }
+            // A change still waiting on a timer goes out now, and the app stays until the
+            // device thread has written it (Event::Idle closes the window), 10 s at most.
+            if ctx.flush_pending() {
+                ctx.closing.set(true);
+                w.set_visible(false);
+                ctx.send_always(Cmd::Ping);
+                let w = w.clone();
+                glib::timeout_add_seconds_local_once(10, move || w.close());
+                return glib::Propagation::Stop;
+            }
             glib::Propagation::Proceed
         });
     }
@@ -285,6 +345,7 @@ impl Ui {
                 self.device_card.disconnected();
                 self.list.set_sensitive(false);
                 self.actuation.stop_live();
+                self.ctx.drop_pending();
                 self.macros.reset();
                 self.colors.reset();
                 *self.ctx.snap.borrow_mut() = None;
@@ -332,7 +393,12 @@ impl Ui {
             Event::Progress(msg) => self.title.set_subtitle(&msg),
             Event::Calibration(st) => self.settings.calibration.state(st),
             Event::Idle => {
-                // Only self-tests ping: quit when their commands are all done.
+                // The last changes are written: the window can close now.
+                if self.ctx.closing.get() {
+                    self.window.close();
+                    return;
+                }
+                // Otherwise only self-tests ping: quit when their commands are all done.
                 #[cfg(debug_assertions)]
                 if std::env::var_os("FNKY60_SELFTEST").is_some() {
                     eprintln!("self-test: done");
@@ -668,6 +734,11 @@ fn demo_device(path: std::path::PathBuf, events: async_channel::Sender<Event>) -
         };
         let _ = events.send_blocking(Event::Snapshot(Box::new(snap.clone())));
         while let Ok(cmd) = rx.recv() {
+            // Demo mode has one profile: whatever it is meant for is it.
+            let cmd = match cmd {
+                Cmd::OnProfile(_, c) => *c,
+                c => c,
+            };
             let ev = match cmd {
                 Cmd::LoadColors(slot) => snap.colors.as_ref().and_then(|c| c.get(slot as usize)).map(|d| Event::Colors { slot, data: d.clone() }),
                 Cmd::LoadMacros => Some(Event::Macros(snap.macros.clone().unwrap_or_default())),
@@ -703,20 +774,44 @@ fn other_driver_running() -> bool {
     })
 }
 
+/// The timer of a waiting Debounce change, and the change.
+type Waiting = (glib::SourceId, Box<dyn FnOnce()>);
+
 /// Runs `f` once, `ms` after the last call. For sliders, so a drag is one write.
 #[derive(Default)]
-pub struct Debounce(RefCell<Option<glib::SourceId>>);
+pub struct Debounce(RefCell<Option<Waiting>>);
 
 impl Debounce {
     pub fn run(self: &Rc<Self>, ms: u64, f: impl FnOnce() + 'static) {
-        if let Some(id) = self.0.take() {
+        self.cancel();
+        let me = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+            // The timer has fired: its source is gone, only the change is left to run.
+            let waiting = me.upgrade().and_then(|me| me.0.take());
+            if let Some((_, f)) = waiting {
+                f();
+            }
+        });
+        *self.0.borrow_mut() = Some((id, Box::new(f)));
+    }
+
+    /// Run the waiting change now. True if there was one.
+    pub fn flush(&self) -> bool {
+        let waiting = self.0.take();
+        match waiting {
+            Some((id, f)) => {
+                id.remove();
+                f();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Forget the waiting change.
+    pub fn cancel(&self) {
+        if let Some((id, _)) = self.0.take() {
             id.remove();
         }
-        let me = self.clone();
-        let id = glib::timeout_add_local_once(Duration::from_millis(ms), move || {
-            me.0.take();
-            f();
-        });
-        *self.0.borrow_mut() = Some(id);
     }
 }

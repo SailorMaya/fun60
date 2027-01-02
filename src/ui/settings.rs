@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
-use super::{Ctx, Debounce};
+use super::Ctx;
 use crate::device::{Cmd, Options, Sleep, Snapshot};
 
 /// Usual choices, in seconds; the keyboard's own value is added if it isn't one.
@@ -162,15 +162,15 @@ impl Settings {
 
         let me = Self { page, calibration, ctx: ctx.clone(), debounce, os, wasd, anti, rt_stab, sleep_rows };
 
-        let deb = Rc::new(Debounce::default());
+        let deb = ctx.debounce();
         let c = ctx.clone();
         me.debounce.connect_value_notify(move |r| {
             if c.syncing() {
                 return;
             }
-            let ms = r.value().round() as u8;
+            let cmd = c.for_profile(Cmd::SetDebounce(r.value().round() as u8));
             let c = c.clone();
-            deb.run(500, move || c.send(Cmd::SetDebounce(ms)));
+            deb.run(500, move || c.send(cmd));
         });
         let send = {
             let me = me.clone();
