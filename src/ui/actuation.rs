@@ -193,7 +193,9 @@ impl Actuation {
     }
 
     /// Send an all-keys change, first asking if it overwrites keys with their own
-    /// setting. `undo` puts the control back when the answer is no.
+    /// setting. `undo` puts the control back when the answer is no. While it asks, a
+    /// profile switch, a restore or closing the window waits for the answer: the change
+    /// can be sent early for one of those (`Ctx::flush_pending`), and has to go first.
     fn confirm_all(&self, field: Field, what: &str, value: String, cmd: Cmd, undo: impl Fn() + 'static) {
         let own = self.own_keys(field);
         if own.is_empty() {
@@ -217,17 +219,23 @@ impl Actuation {
         dialog.set_response_appearance("all", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
+        self.ctx.ask();
         let ctx = self.ctx.clone();
-        let cmd = std::cell::RefCell::new(Some(cmd));
-        dialog.connect_response(None, move |_, r| {
-            if r == "all" {
-                if let Some(c) = cmd.borrow_mut().take() {
-                    ctx.send(c);
-                }
+        let cmd = RefCell::new(Some(cmd));
+        // Only the first answer counts, and a dialog closed without one is a Cancel:
+        // what waits for the answer must not wait for ever.
+        let answer = Rc::new(move |all: bool| {
+            let Some(cmd) = cmd.borrow_mut().take() else { return };
+            if all {
+                ctx.send(cmd);
             } else {
                 undo();
             }
+            ctx.answered();
         });
+        let a = answer.clone();
+        dialog.connect_response(None, move |_, r| a(r == "all"));
+        dialog.connect_closed(move |_| answer(false));
         dialog.present(Some(&self.page));
     }
 

@@ -14,6 +14,7 @@ mod updates;
 pub mod widgets;
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -22,6 +23,9 @@ use adw::prelude::*;
 use gtk::glib;
 
 use crate::device::{Cmd, Event, Snapshot};
+
+/// Something held back until the open questions about a change are answered.
+type AfterAnswer = Box<dyn FnOnce(&Ctx)>;
 
 /// Shared by every page.
 pub struct Ctx {
@@ -34,6 +38,10 @@ pub struct Ctx {
     pending: RefCell<Vec<Weak<Debounce>>>,
     /// The window is waiting for the device thread to write the last changes.
     closing: Cell<bool>,
+    /// Questions open about a change (see `ask`).
+    asking: Cell<u32>,
+    /// What waits for their answers: profile switches, restores, closing the window.
+    after_answers: RefCell<VecDeque<AfterAnswer>>,
 }
 
 impl Ctx {
@@ -45,11 +53,41 @@ impl Ctx {
     }
     pub fn send_always(&self, cmd: Cmd) {
         // Changes still waiting on a timer belong to the profile they were made on:
-        // they go out before anything that switches profiles.
+        // they go out before anything that switches profiles. One that asks first
+        // (an all-keys change) holds the switch back until it's answered.
         if matches!(cmd, Cmd::SetProfile(_) | Cmd::PlanRestore(_) | Cmd::Restore(_) | Cmd::FactoryReset) {
             self.flush_pending();
+            if self.asking() {
+                self.when_answered(move |ctx| ctx.send_always(cmd));
+                return;
+            }
         }
         let _ = self.tx.send(cmd);
+    }
+    /// A question about a change opens. Until it's `answered`, what has to come after
+    /// the answer waits (`when_answered`).
+    pub fn ask(&self) {
+        self.asking.set(self.asking.get() + 1);
+    }
+    /// A question is answered, its change sent or not. Once none is left open, what
+    /// waited for the answers runs, in order.
+    pub fn answered(&self) {
+        self.asking.set(self.asking.get().saturating_sub(1));
+        while !self.asking() {
+            let Some(f) = self.after_answers.borrow_mut().pop_front() else { break };
+            f(self);
+        }
+    }
+    fn asking(&self) -> bool {
+        self.asking.get() > 0
+    }
+    /// Run `f` once no question about a change is open: now, or after the answers.
+    fn when_answered(&self, f: impl FnOnce(&Ctx) + 'static) {
+        if self.asking() {
+            self.after_answers.borrow_mut().push_back(Box::new(f));
+        } else {
+            f(self);
+        }
     }
     /// `cmd`, to be run only while the keyboard is on the profile shown now.
     pub fn for_profile(&self, cmd: Cmd) -> Cmd {
@@ -134,6 +172,8 @@ pub fn build(app: &adw::Application) {
         toasts: toasts.clone(),
         pending: RefCell::default(),
         closing: Cell::new(false),
+        asking: Cell::new(0),
+        after_answers: RefCell::default(),
     });
 
     let overview = overview::Overview::new(ctx.clone());
@@ -276,13 +316,16 @@ pub fn build(app: &adw::Application) {
                 return glib::Propagation::Proceed;
             }
             // A change still waiting on a timer goes out now, and the app stays until the
-            // device thread has written it (Event::Idle closes the window), 10 s at most.
-            if ctx.flush_pending() {
-                ctx.closing.set(true);
-                w.set_visible(false);
-                ctx.send_always(Cmd::Ping);
-                let w = w.clone();
-                glib::timeout_add_seconds_local_once(10, move || w.close());
+            // device thread has written it. A change that asks first (an all-keys change)
+            // keeps the window open until it's answered.
+            let waiting = ctx.flush_pending();
+            if ctx.asking() {
+                let w = w.clone().upcast::<gtk::Window>();
+                ctx.when_answered(move |ctx| close_when_written(ctx, &w));
+                return glib::Propagation::Stop;
+            }
+            if waiting {
+                close_when_written(&ctx, w.upcast_ref());
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -823,6 +866,18 @@ fn other_driver_running() -> bool {
         let pid = name.to_string_lossy();
         pid.chars().all(|c| c.is_ascii_digit()) && pid != me && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "iot_driver")
     })
+}
+
+/// Hide the window, and close it once the device thread has written what was sent
+/// (Event::Idle closes it), 10 s at most.
+fn close_when_written(ctx: &Ctx, w: &gtk::Window) {
+    if ctx.closing.replace(true) {
+        return;
+    }
+    w.set_visible(false);
+    ctx.send_always(Cmd::Ping);
+    let w = w.clone();
+    glib::timeout_add_seconds_local_once(10, move || w.close());
 }
 
 /// The timer of a waiting Debounce change, and the change.
