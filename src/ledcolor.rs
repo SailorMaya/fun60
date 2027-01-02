@@ -72,8 +72,7 @@ fn with_memory<T>(f: impl FnOnce(&mut BTreeMap<Rgb, Rgb>) -> T) -> T {
     MEMORY.with(|m| {
         let mut m = m.borrow_mut();
         let map = m.get_or_insert_with(|| {
-            let pairs: Vec<(Rgb, Rgb)> =
-                std::fs::read_to_string(memory_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let pairs: Vec<(Rgb, Rgb)> = std::fs::read_to_string(memory_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             pairs.into_iter().collect()
         });
         f(map)
@@ -99,9 +98,8 @@ pub fn led_for(c: Rgb) -> Rgb {
     if changed && !cfg!(test) {
         let pairs: Vec<(Rgb, Rgb)> = with_memory(|m| m.iter().map(|(k, v)| (*k, *v)).collect());
         let path = memory_path();
-        let saved = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| {
-            std::fs::write(&path, serde_json::to_string(&pairs).unwrap_or_default())
-        });
+        let saved =
+            path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, serde_json::to_string(&pairs).unwrap_or_default()));
         if let Err(e) = saved {
             eprintln!("fnky60: couldn't save {}: {e}", path.display());
         }

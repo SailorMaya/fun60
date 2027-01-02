@@ -11,12 +11,7 @@ pub fn info_row(title: &str) -> adw::ActionRow {
 }
 
 /// A row with a slider on the right.
-pub fn scale_row(
-    title: &str,
-    subtitle: Option<&str>,
-    (min, max, step): (f64, f64, f64),
-    digits: i32,
-) -> (adw::ActionRow, gtk::Scale) {
+pub fn scale_row(title: &str, subtitle: Option<&str>, (min, max, step): (f64, f64, f64), digits: i32) -> (adw::ActionRow, gtk::Scale) {
     let row = adw::ActionRow::builder().title(title).build();
     if let Some(s) = subtitle {
         row.set_subtitle(s);

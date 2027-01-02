@@ -7,8 +7,8 @@ mod layout;
 mod ledcolor;
 mod macros;
 mod restore;
-mod update;
 mod ui;
+mod update;
 
 use adw::prelude::*;
 

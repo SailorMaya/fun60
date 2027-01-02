@@ -81,17 +81,10 @@ impl Overview {
             .title("Backup")
             .description("All settings are saved to a file automatically once a day, when the keyboard connects.")
             .build();
-        let backup = adw::ActionRow::builder()
-            .title("No backup yet this session")
-            .subtitle(backup_dir().display().to_string())
-            .build();
+        let backup = adw::ActionRow::builder().title("No backup yet this session").subtitle(backup_dir().display().to_string()).build();
         let now = gtk::Button::builder().label("Back up now").valign(gtk::Align::Center).build();
         now.add_css_class("pill");
-        let open = gtk::Button::builder()
-            .icon_name("folder-open-symbolic")
-            .tooltip_text("Open the backup folder")
-            .valign(gtk::Align::Center)
-            .build();
+        let open = gtk::Button::builder().icon_name("folder-open-symbolic").tooltip_text("Open the backup folder").valign(gtk::Align::Center).build();
         open.add_css_class("flat");
         open.update_property(&[gtk::accessible::Property::Label("Open the backup folder")]);
         let restore = gtk::Button::builder().label("Restore…").valign(gtk::Align::Center).build();

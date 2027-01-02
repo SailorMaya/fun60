@@ -132,12 +132,7 @@ pub fn positions_sending(base: &[[u8; 4]], fn_layer: &[[u8; 4]], hid: u8) -> Vec
 
 /// Matrix positions that have a real (magnetic) key.
 pub fn real_keys(names: &[String], non_analog: impl Fn(usize) -> bool) -> Vec<u8> {
-    names
-        .iter()
-        .enumerate()
-        .filter(|(i, n)| !n.is_empty() && n.as_str() != "?" && !non_analog(*i) && *i < 256)
-        .map(|(i, _)| i as u8)
-        .collect()
+    names.iter().enumerate().filter(|(i, n)| !n.is_empty() && n.as_str() != "?" && !non_analog(*i) && *i < 256).map(|(i, _)| i as u8).collect()
 }
 
 /// Keys in `real` whose reading in `pages` (32 keys a page) has reached PRESSED_AT.

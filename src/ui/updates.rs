@@ -40,17 +40,7 @@ impl Updates {
         group.add(&status);
         group.add(&auto);
 
-        let me = Self {
-            banner,
-            group,
-            ctx,
-            window: Rc::default(),
-            status,
-            check_btn,
-            auto,
-            found: Rc::default(),
-            busy: Rc::default(),
-        };
+        let me = Self { banner, group, ctx, window: Rc::default(), status, check_btn, auto, found: Rc::default(), busy: Rc::default() };
         let m = me.clone();
         me.check_btn.connect_clicked(move |_| m.check(true));
         let m = me.clone();
@@ -87,7 +77,12 @@ impl Updates {
             #[cfg(debug_assertions)]
             if std::env::var_os("FNKY60_DEBUG").is_some() {
                 match &result {
-                    Ok(Ok(r)) => eprintln!("update-check: latest {} (running {}), newer: {}", r.version, update::current_version(), update::is_newer(&r.version, &update::current_version())),
+                    Ok(Ok(r)) => eprintln!(
+                        "update-check: latest {} (running {}), newer: {}",
+                        r.version,
+                        update::current_version(),
+                        update::is_newer(&r.version, &update::current_version())
+                    ),
                     Ok(Err(e)) => eprintln!("update-check: failed: {e:#}"),
                     Err(_) => eprintln!("update-check: failed"),
                 }

@@ -66,16 +66,7 @@ impl SnapTap {
         let list = adw::PreferencesGroup::builder().title("Pairs").build();
         page.add(&list);
 
-        let me = Self {
-            page,
-            ctx,
-            view,
-            pair_btn,
-            unpair_btn,
-            status,
-            list,
-            rows: Rc::default(),
-        };
+        let me = Self { page, ctx, view, pair_btn, unpair_btn, status, list, rows: Rc::default() };
 
         let m = me.clone();
         me.view.connect_selection_changed(move || m.selection_changed());
@@ -179,14 +170,8 @@ impl SnapTap {
             rows.push(r);
         }
         for (a, b) in ps {
-            let r = adw::ActionRow::builder()
-                .title(format!("{} + {}", Self::name(s, a), Self::name(s, b)))
-                .build();
-            let del = gtk::Button::builder()
-                .icon_name("user-trash-symbolic")
-                .tooltip_text("Remove this pair")
-                .valign(gtk::Align::Center)
-                .build();
+            let r = adw::ActionRow::builder().title(format!("{} + {}", Self::name(s, a), Self::name(s, b))).build();
+            let del = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Remove this pair").valign(gtk::Align::Center).build();
             del.add_css_class("flat");
             let ctx = self.ctx.clone();
             del.connect_clicked(move |_| ctx.send_always(Cmd::ClearSnapTap(a)));

@@ -70,15 +70,9 @@ impl Actuation {
         let page = adw::PreferencesPage::new();
 
         let view = KeyboardView::new(true);
-        let hint = gtk::Label::new(Some(
-            "Pink numbers differ from most keys. Click keys to give them their own settings.",
-        ));
+        let hint = gtk::Label::new(Some("Pink numbers differ from most keys. Click keys to give them their own settings."));
         let kg = adw::PreferencesGroup::new();
-        let show = toggle_group(&[
-            ("press".into(), "Actuation".into()),
-            ("lift".into(), "Release".into()),
-            ("rapid".into(), "Rapid Trigger".into()),
-        ]);
+        let show = toggle_group(&[("press".into(), "Actuation".into()), ("lift".into(), "Release".into()), ("rapid".into(), "Rapid Trigger".into())]);
         let srow = adw::ActionRow::builder().title("Numbers on the keys").subtitle("In mm").build();
         srow.add_suffix(&show);
         kg.add(&srow);
@@ -106,10 +100,8 @@ impl Actuation {
             .build();
         let (prow, press) = scale_row("Actuation point", Some("How far down a key types"), (MIN_MM, MAX_MM, 0.01), 2);
         let (rrow, release) = scale_row("Release point", Some("How far up a key lets go"), (MIN_MM, MAX_MM, 0.01), 2);
-        let rapid = adw::SwitchRow::builder()
-            .title("Rapid Trigger")
-            .subtitle("A key lets go as soon as it moves up, and types again as soon as it moves down")
-            .build();
+        let rapid =
+            adw::SwitchRow::builder().title("Rapid Trigger").subtitle("A key lets go as soon as it moves up, and types again as soon as it moves down").build();
         let (rprow, rt_press) = scale_row("Rapid Trigger, press", Some("Movement down that types again"), (RT_MIN_MM, RT_MAX_MM, 0.01), 2);
         let (rrrow, rt_release) = scale_row("Rapid Trigger, release", Some("Movement up that lets go"), (RT_MIN_MM, RT_MAX_MM, 0.01), 2);
         for r in [&prow, &rrow] {
@@ -120,17 +112,12 @@ impl Actuation {
         all.add(&rrrow);
         page.add(&all);
 
-        let sel_group = adw::PreferencesGroup::builder()
-            .title("Selected keys")
-            .description("Click keys on the keyboard above to select them.")
-            .build();
+        let sel_group = adw::PreferencesGroup::builder().title("Selected keys").description("Click keys on the keyboard above to select them.").build();
         let (own_row, own) = scale_row("Actuation point", Some("How far down they type"), (MIN_MM, MAX_MM, 0.01), 2);
         let (own_lift_row, own_lift) = scale_row("Release point", Some("How far up they let go, without Rapid Trigger"), (MIN_MM, MAX_MM, 0.01), 2);
         let own_rapid = adw::SwitchRow::builder().title("Rapid Trigger").build();
-        let (own_rt_press_row, own_rt_press) =
-            scale_row("Rapid Trigger, press", Some("Movement down that types again"), (RT_MIN_MM, RT_MAX_MM, 0.01), 2);
-        let (own_rt_lift_row, own_rt_lift) =
-            scale_row("Rapid Trigger, release", Some("Movement up that lets go"), (RT_MIN_MM, RT_MAX_MM, 0.01), 2);
+        let (own_rt_press_row, own_rt_press) = scale_row("Rapid Trigger, press", Some("Movement down that types again"), (RT_MIN_MM, RT_MAX_MM, 0.01), 2);
+        let (own_rt_lift_row, own_rt_lift) = scale_row("Rapid Trigger, release", Some("Movement up that lets go"), (RT_MIN_MM, RT_MAX_MM, 0.01), 2);
         let matching = gtk::Button::builder().label("Match the other keys").valign(gtk::Align::Center).build();
         matching.add_css_class("pill");
         let mrow = adw::ActionRow::builder().title("Use the same settings as most keys").build();
@@ -392,11 +379,7 @@ impl Actuation {
             w.set_sensitive(any);
         }
         self.own_rapid.set_sensitive(any);
-        self.sel_group.set_description(Some(&if any {
-            labels.join("  ")
-        } else {
-            "Click keys on the keyboard above to select them.".to_string()
-        }));
+        self.sel_group.set_description(Some(&if any { labels.join("  ") } else { "Click keys on the keyboard above to select them.".to_string() }));
         let t = s.and_then(|s| s.triggers.as_ref().map(|t| (s, t)));
         let keys: Vec<KeyTrigger> = match t {
             Some((_, t)) => self.view.selected_positions().into_iter().filter_map(|p| t.key(p)).collect(),
@@ -484,9 +467,7 @@ impl Actuation {
                     } else {
                         format!("{}/{}", mm(k.rt_press), mm(k.rt_lift))
                     };
-                    let same = typical.is_some_and(|c| {
-                        c.rapid() == k.rapid() && (!k.rapid() || (c.rt_press, c.rt_lift) == (k.rt_press, k.rt_lift))
-                    });
+                    let same = typical.is_some_and(|c| c.rapid() == k.rapid() && (!k.rapid() || (c.rt_press, c.rt_lift) == (k.rt_press, k.rt_lift)));
                     (text, !same)
                 }
             };

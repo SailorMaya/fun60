@@ -494,7 +494,6 @@ fn draw(st: &State, pal: &Palette, cr: &cairo::Context, w: f64, _h: f64) {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,7 +518,15 @@ mod tests {
             }
             // Every row ends at the same place.
             let ends: Vec<f64> = (0..5)
-                .map(|r| keys.iter().filter(|k| k.row == r).map(|k| { let g = geometry(f, k); g.0 + g.2 }).fold(0.0, f64::max))
+                .map(|r| {
+                    keys.iter()
+                        .filter(|k| k.row == r)
+                        .map(|k| {
+                            let g = geometry(f, k);
+                            g.0 + g.2
+                        })
+                        .fold(0.0, f64::max)
+                })
                 .collect();
             assert!(ends.iter().all(|e| (e - ends[0]).abs() < 1e-9), "{ends:?}");
         }

@@ -46,14 +46,8 @@ impl Calibration {
         buttons.append(&start);
         buttons.append(&finish);
 
-        let body = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(18)
-            .margin_top(12)
-            .margin_bottom(24)
-            .margin_start(24)
-            .margin_end(24)
-            .build();
+        let body =
+            gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(12).margin_bottom(24).margin_start(24).margin_end(24).build();
         body.append(&step);
         body.append(&text);
         body.append(&keyboard_card(&view, &hint));
@@ -65,18 +59,7 @@ impl Calibration {
         tv.set_content(Some(&body));
         let dialog = adw::Dialog::builder().title("Calibration").content_width(900).child(&tv).build();
 
-        let me = Self {
-            ctx,
-            dialog,
-            step,
-            text,
-            view,
-            progress,
-            start,
-            finish,
-            running: Rc::default(),
-            keys: Rc::default(),
-        };
+        let me = Self { ctx, dialog, step, text, view, progress, start, finish, running: Rc::default(), keys: Rc::default() };
         let m = me.clone();
         me.start.connect_clicked(move |_| {
             m.running.set(true);
@@ -165,10 +148,7 @@ impl Calibration {
                     self.text.set_label(&format!("All {total} keys are calibrated and saved on the keyboard."));
                 } else {
                     self.step.set_label(&format!("Calibration saved for {done} of {total} keys"));
-                    self.text.set_label(&format!(
-                        "Not pressed all the way: {}.\n\nCalibrate again to include them.",
-                        missing.join(", ")
-                    ));
+                    self.text.set_label(&format!("Not pressed all the way: {}.\n\nCalibrate again to include them.", missing.join(", ")));
                 }
                 self.start.set_label("Calibrate again");
                 self.start.set_visible(true);

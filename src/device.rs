@@ -10,9 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use monsgeek_keyboard::{
-    Keyboard, KeyboardOptions, RyKeyboard, TravelDepth,
-};
+use monsgeek_keyboard::{Keyboard, KeyboardOptions, RyKeyboard, TravelDepth};
 use monsgeek_transport::protocol::Profile;
 use monsgeek_transport::{ChecksumType, FlowControlTransport, HidDiscovery, Transport, TransportType};
 use serde::{Deserialize, Serialize};
@@ -71,7 +69,10 @@ pub enum Cmd {
     /// Read a stored per-key color slot.
     LoadColors(u8),
     /// Write a stored per-key color slot (RGB per matrix position) and read it back.
-    SaveColors { slot: u8, data: Vec<u8> },
+    SaveColors {
+        slot: u8,
+        data: Vec<u8>,
+    },
     /// Read all macro slots.
     LoadMacros,
     /// Write one macro (no events clears it) and read it back.
@@ -87,9 +88,16 @@ pub enum Cmd {
     #[cfg(debug_assertions)]
     BackupAllProfiles,
     /// Assign an action (in the driver's text form, e.g. "Escape", "Mute") to a key.
-    SetKey { pos: u8, layer: KeyLayer, action: String },
+    SetKey {
+        pos: u8,
+        layer: KeyLayer,
+        action: String,
+    },
     /// Put a key back to what its keycap says.
-    ResetKey { pos: u8, layer: KeyLayer },
+    ResetKey {
+        pos: u8,
+        layer: KeyLayer,
+    },
     /// Run the command only while the keyboard is on this profile. For changes sent
     /// after a delay: the profile may have changed meanwhile, on the keyboard or in the app.
     OnProfile(u8, Box<Cmd>),
@@ -121,19 +129,32 @@ pub enum Event {
     /// A write finished and was read back.
     Saved(String),
     Error(String),
-    Depth { pos: u8, mm: f32 },
+    Depth {
+        pos: u8,
+        mm: f32,
+    },
     BackupSaved(PathBuf),
     Idle,
     Calibration(crate::calibrate::CalState),
     /// Macro slots as read from the keyboard (all of them, or the one just saved).
     Macros(Vec<Macro>),
     /// A stored color slot's contents, RGB per matrix position.
-    Colors { slot: u8, data: Vec<u8> },
+    Colors {
+        slot: u8,
+        data: Vec<u8>,
+    },
     /// Long operation progress, for a status line.
     Progress(String),
-    RestorePlan { changes: Vec<String>, backup: Box<Snapshot> },
+    RestorePlan {
+        changes: Vec<String>,
+        backup: Box<Snapshot>,
+    },
     /// The outcome of a long operation, too much for a toast: shown until dismissed.
-    Report { heading: String, summary: String, details: Vec<String> },
+    Report {
+        heading: String,
+        summary: String,
+        details: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,11 +264,7 @@ impl Led {
     /// Whether the keyboard shows what `want` asked for (color and rainbow don't apply to mode 13).
     pub fn matches(&self, want: &Led) -> bool {
         let common = self.mode == want.mode && self.brightness == want.brightness && self.speed == want.speed;
-        if want.mode == MODE_OWN_COLORS {
-            common && self.slot == want.slot
-        } else {
-            common && self.dazzle == want.dazzle
-        }
+        if want.mode == MODE_OWN_COLORS { common && self.slot == want.slot } else { common && self.dazzle == want.dazzle }
     }
 }
 
@@ -262,25 +279,13 @@ pub struct Options {
 
 impl From<KeyboardOptions> for Options {
     fn from(o: KeyboardOptions) -> Self {
-        Self {
-            os_mode: o.os_mode,
-            fn_layer: o.fn_layer,
-            anti_mistouch: o.anti_mistouch,
-            rt_stability: o.rt_stability,
-            wasd_swap: o.wasd_swap,
-        }
+        Self { os_mode: o.os_mode, fn_layer: o.fn_layer, anti_mistouch: o.anti_mistouch, rt_stability: o.rt_stability, wasd_swap: o.wasd_swap }
     }
 }
 
 impl From<Options> for KeyboardOptions {
     fn from(o: Options) -> Self {
-        Self {
-            os_mode: o.os_mode,
-            fn_layer: o.fn_layer,
-            anti_mistouch: o.anti_mistouch,
-            rt_stability: o.rt_stability,
-            wasd_swap: o.wasd_swap,
-        }
+        Self { os_mode: o.os_mode, fn_layer: o.fn_layer, anti_mistouch: o.anti_mistouch, rt_stability: o.rt_stability, wasd_swap: o.wasd_swap }
     }
 }
 
@@ -327,7 +332,11 @@ impl KeyTrigger {
         self.mode & RT_FLAG != 0
     }
     pub fn with_rapid(mut self, on: bool) -> Self {
-        if on { self.mode |= RT_FLAG } else { self.mode &= !RT_FLAG }
+        if on {
+            self.mode |= RT_FLAG
+        } else {
+            self.mode &= !RT_FLAG
+        }
         self
     }
 }
@@ -434,9 +443,7 @@ pub fn fn_keys(s: &Snapshot) -> Vec<u8> {
     km.base
         .iter()
         .enumerate()
-        .filter(|(i, k)| {
-            s.key_names.get(*i).is_some_and(|n| !n.is_empty()) && KeyAction::from_config_bytes(k.raw) == KeyAction::Fn
-        })
+        .filter(|(i, k)| s.key_names.get(*i).is_some_and(|n| !n.is_empty()) && KeyAction::from_config_bytes(k.raw) == KeyAction::Fn)
         .map(|(i, _)| i as u8)
         .collect()
 }
@@ -465,16 +472,16 @@ pub fn default_action(key_name: &str, layer: KeyLayer) -> Option<String> {
     match layer {
         KeyLayer::Fn => Some(KeyAction::Disabled.to_string()),
         KeyLayer::Base if key_name == "Fn" => Some(KeyAction::Fn.to_string()),
-        KeyLayer::Base => iot_driver::protocol::hid::key_code_from_name(key_name)
-            .filter(|c| c.get() != 0)
-            .map(|c| KeyAction::Key(c).to_string()),
+        KeyLayer::Base => iot_driver::protocol::hid::key_code_from_name(key_name).filter(|c| c.get() != 0).map(|c| KeyAction::Key(c).to_string()),
     }
 }
 
 fn slots(bytes: &[u8], count: usize) -> Vec<KeySlot> {
     use iot_driver::key_action::KeyAction;
     bytes
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .take(count)
         .map(|c| {
             let raw = [c[0], c[1], c[2], c[3]];
@@ -485,10 +492,7 @@ fn slots(bytes: &[u8], count: usize) -> Vec<KeySlot> {
 
 pub fn spawn(events: async_channel::Sender<Event>) -> Sender<Cmd> {
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("fnky60-device".into())
-        .spawn(move || Worker::new(events).run(rx))
-        .expect("start device thread");
+    std::thread::Builder::new().name("fnky60-device".into()).spawn(move || Worker::new(events).run(rx)).expect("start device thread");
     tx
 }
 
@@ -567,25 +571,16 @@ fn search_failed(e: &monsgeek_transport::TransportError) -> String {
     use monsgeek_transport::TransportError as E;
     match e {
         E::DeviceNotFound(_) => String::new(),
-        E::HidPermissionDenied(_) => "A keyboard is there, but fnky60 isn't allowed to open it. Add the udev rule from the README, then plug it in again.".into(),
+        E::HidPermissionDenied(_) => {
+            "A keyboard is there, but fnky60 isn't allowed to open it. Add the udev rule from the README, then plug it in again.".into()
+        }
         other => format!("A keyboard is there, but it couldn't be opened: {other}."),
     }
 }
 
 impl Worker {
     fn new(events: async_channel::Sender<Event>) -> Self {
-        Self {
-            events,
-            kb: None,
-            snap: None,
-            rates: Vec::new(),
-            depth: false,
-            auto: Default::default(),
-            cal: None,
-            keys: None,
-            depth_log: None,
-            precision: 0.0,
-        }
+        Self { events, kb: None, snap: None, rates: Vec::new(), depth: false, auto: Default::default(), cal: None, keys: None, depth_log: None, precision: 0.0 }
     }
 
     fn cal_send(&mut self, st: crate::calibrate::CalState) {
@@ -680,10 +675,15 @@ impl Worker {
             }
             if c.last_log.elapsed() >= Duration::from_secs(2) {
                 c.last_log = Instant::now();
-                let left: Vec<String> = c.real.iter().filter(|k| !c.done.contains(k)).map(|&k| {
-                    let v = vals.get(k as usize / 32).and_then(|p| p.get(k as usize % 32)).copied();
-                    format!("{}({k})={v:?}", c.names[k as usize])
-                }).collect();
+                let left: Vec<String> = c
+                    .real
+                    .iter()
+                    .filter(|k| !c.done.contains(k))
+                    .map(|&k| {
+                        let v = vals.get(k as usize / 32).and_then(|p| p.get(k as usize % 32)).copied();
+                        format!("{}({k})={v:?}", c.names[k as usize])
+                    })
+                    .collect();
                 let lens: Vec<usize> = vals.iter().map(|p| p.len()).collect();
                 eprintln!("cal {t:6.1}s: page lengths {lens:?}; not done: {}", left.join(" "));
             }
@@ -844,9 +844,7 @@ impl Worker {
     fn without_keyboard(&self, cmd: Cmd) {
         use crate::calibrate::CalState;
         match cmd {
-            Cmd::CalibrateStart => self.send(Event::Calibration(CalState::Failed(
-                "The keyboard isn't connected. Plug it in and try again.".into(),
-            ))),
+            Cmd::CalibrateStart => self.send(Event::Calibration(CalState::Failed("The keyboard isn't connected. Plug it in and try again.".into()))),
             Cmd::Ping => self.send(Event::Idle),
             // Nothing to stop or show; the pages read again when the keyboard is back.
             Cmd::CalibrateFinish | Cmd::GrabKeys(_) | Cmd::Depth(_) | Cmd::LoadColors(_) | Cmd::LoadMacros => {}
@@ -861,7 +859,9 @@ impl Worker {
     fn drop_keyboard(&mut self, reason: String) {
         if let Some(c) = self.cal.take() {
             drop(c);
-            self.send(Event::Calibration(crate::calibrate::CalState::Failed("The keyboard went away during calibration. Plug it back in and calibrate again.".into())));
+            self.send(Event::Calibration(crate::calibrate::CalState::Failed(
+                "The keyboard went away during calibration. Plug it back in and calibrate again.".into(),
+            )));
         }
         self.keys = None;
         self.kb = None;
@@ -884,10 +884,12 @@ impl Worker {
             Ok(p) => {
                 // A different answer is checked again first (see stable_profile).
                 let moved = self.snap.as_ref().is_some_and(|s| s.profile != p.get());
-                if moved && stable_profile(kb).is_ok_and(|q| self.snap.as_ref().is_some_and(|s| s.profile != q.get()))
-                    && let Err(e) = self.refresh() {
-                        self.send(Event::Error(format!("{e:#}")));
-                    }
+                if moved
+                    && stable_profile(kb).is_ok_and(|q| self.snap.as_ref().is_some_and(|s| s.profile != q.get()))
+                    && let Err(e) = self.refresh()
+                {
+                    self.send(Event::Error(format!("{e:#}")));
+                }
             }
             Err(_) => self.drop_keyboard("The keyboard was unplugged.".into()),
         }
@@ -910,19 +912,13 @@ impl Worker {
         let db_key_count = iot_driver::devices::key_count_with_id(device_id, vid, pid);
         let has_magnetism = iot_driver::devices::has_magnetism_with_id(device_id, vid, pid);
         let device_info = iot_driver::devices::get_device_info_with_id(device_id, vid, pid);
-        let protocol = monsgeek_transport::protocol::ProtocolFamily::detect(
-            device_info.as_ref().map(|d| d.name.as_str()),
-            pid,
-        );
+        let protocol = monsgeek_transport::protocol::ProtocolFamily::detect(device_info.as_ref().map(|d| d.name.as_str()), pid);
         let registry = iot_driver::profile_registry();
         let matrix = device_id.and_then(|id| registry.get_device_matrix(vid, pid, id));
         let key_count = iot_driver::device_loader::scan_extent(db_key_count, matrix);
 
         let mut kb = RyKeyboard::new(flow, key_count, has_magnetism, protocol);
-        self.rates = device_id
-            .and_then(|id| registry.get_device_info_by_id_and_usb(id, vid, pid))
-            .map(|d| d.polling_rates().to_vec())
-            .unwrap_or_default();
+        self.rates = device_id.and_then(|id| registry.get_device_info_by_id_and_usb(id, vid, pid)).map(|d| d.polling_rates().to_vec()).unwrap_or_default();
         kb.set_polling_rates(self.rates.clone());
         if let Some(mut names) = registry.resolve_matrix_key_names(device_id, vid, pid) {
             fix_key_names(device_id, &mut names);
@@ -942,13 +938,9 @@ impl Worker {
         let kb = self.kb()?;
         let info = kb.transport().device_info().clone();
         let device_id = kb.get_device_id().ok();
-        let model = iot_driver::devices::get_device_info_with_id(
-            device_id.map(|d| d as i32),
-            info.vid,
-            info.pid,
-        )
-        .map(|d| d.display_name)
-        .unwrap_or_else(|| "MonsGeek keyboard".into());
+        let model = iot_driver::devices::get_device_info_with_id(device_id.map(|d| d as i32), info.vid, info.pid)
+            .map(|d| d.display_name)
+            .unwrap_or_else(|| "MonsGeek keyboard".into());
         let connection = match info.transport_type {
             TransportType::HidDongle => "2.4 GHz receiver",
             TransportType::Bluetooth => "Bluetooth",
@@ -964,12 +956,7 @@ impl Worker {
             dazzle: (p.direction & 0x0F) == monsgeek_keyboard::led::DAZZLE_ON,
             slot: if p.mode as u8 == MODE_OWN_COLORS { p.direction >> 4 } else { 0 },
         });
-        let sleep = kb.get_sleep_time().ok().map(|s| Sleep {
-            idle_bt: s.idle_bt,
-            idle_24g: s.idle_24g,
-            deep_bt: s.deep_bt,
-            deep_24g: s.deep_24g,
-        });
+        let sleep = kb.get_sleep_time().ok().map(|s| Sleep { idle_bt: s.idle_bt, idle_24g: s.idle_24g, deep_bt: s.deep_bt, deep_24g: s.deep_24g });
         let triggers = kb.get_all_triggers().ok().map(|t| Triggers {
             press: t.press_travel,
             lift: t.lift_travel,
@@ -982,14 +969,11 @@ impl Worker {
         let key_names: Vec<String> = (0..kb.matrix_size()).map(|i| kb.matrix_key_name(i).to_string()).collect();
         let kprofile = kb.active_profile();
         let count = key_names.len();
-        let keymap = kb
-            .get_keymatrix(kprofile, monsgeek_transport::protocol::KeymatrixLayer::BASE, 8)
-            .ok()
-            .map(|base| Keymap {
-                base: slots(&base, count),
-                // The app writes the Fn table for Windows (sys 0), so read that one.
-                fn_layer: kb.get_fn_keymatrix(kprofile, 0, 8).ok().map(|f| slots(&f, count)),
-            });
+        let keymap = kb.get_keymatrix(kprofile, monsgeek_transport::protocol::KeymatrixLayer::BASE, 8).ok().map(|base| Keymap {
+            base: slots(&base, count),
+            // The app writes the Fn table for Windows (sys 0), so read that one.
+            fn_layer: kb.get_fn_keymatrix(kprofile, 0, 8).ok().map(|f| slots(&f, count)),
+        });
         Ok(Snapshot {
             model,
             device_id,
@@ -1045,11 +1029,7 @@ impl Worker {
                     self.refresh()?;
                 }
                 if live != p {
-                    return Err(anyhow!(
-                        "The keyboard is on profile {} now, so a change meant for profile {} wasn't made",
-                        live + 1,
-                        p + 1
-                    ));
+                    return Err(anyhow!("The keyboard is on profile {} now, so a change meant for profile {} wasn't made", live + 1, p + 1));
                 }
                 self.handle(*cmd)
             }
@@ -1093,13 +1073,22 @@ impl Worker {
                 }
                 let debug = std::env::var_os("FNKY60_DEBUG").is_some();
                 if debug {
-                    eprintln!("macro-save: slot {} repeat {} steps {:?}", m.slot, m.repeat, m.steps.iter().map(|s| (s.code, s.down, s.delay)).collect::<Vec<_>>());
+                    eprintln!(
+                        "macro-save: slot {} repeat {} steps {:?}",
+                        m.slot,
+                        m.repeat,
+                        m.steps.iter().map(|s| (s.code, s.down, s.delay)).collect::<Vec<_>>()
+                    );
                 }
                 write_macro(self.kb()?, &m)?;
                 std::thread::sleep(Duration::from_millis(100));
                 let back = self.read_macro(m.slot)?;
                 if debug {
-                    eprintln!("macro-save: read back repeat {} steps {:?}", back.repeat, back.steps.iter().map(|s| (s.code, s.down, s.delay)).collect::<Vec<_>>());
+                    eprintln!(
+                        "macro-save: read back repeat {} steps {:?}",
+                        back.repeat,
+                        back.steps.iter().map(|s| (s.code, s.down, s.delay)).collect::<Vec<_>>()
+                    );
                 }
                 let same = back.steps == m.steps && (m.steps.is_empty() || back.repeat == m.repeat);
                 if same {
@@ -1156,46 +1145,30 @@ impl Worker {
                 // set_rapid_trigger_all), so this goes key by key like per-key edits.
                 let s = self.snap.as_ref().ok_or_else(|| anyhow!("not connected"))?;
                 let trig = s.triggers.clone().ok_or_else(|| anyhow!("trigger settings not loaded"))?;
-                let want: Vec<KeyTrigger> = s
-                    .key_names
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, n)| !n.is_empty())
-                    .filter_map(|(i, _)| trig.key(i as u8))
-                    .map(|k| k.with_rapid(on))
-                    .collect();
+                let want: Vec<KeyTrigger> =
+                    s.key_names.iter().enumerate().filter(|(_, n)| !n.is_empty()).filter_map(|(i, _)| trig.key(i as u8)).map(|k| k.with_rapid(on)).collect();
                 self.write_triggers(&want)?;
-                self.verify("Rapid Trigger setting", |s| {
-                    all_named(s, |t, i| t.modes.get(i).is_some_and(|m| (m & 0x80 != 0) == on))
-                })
+                self.verify("Rapid Trigger setting", |s| all_named(s, |t, i| t.modes.get(i).is_some_and(|m| (m & 0x80 != 0) == on)))
             }
             Cmd::SetRtPressAll(raw) => {
                 self.kb()?.set_rt_press_all(TravelDepth::from_raw(raw))?;
                 std::thread::sleep(MAGNETISM_SETTLE);
-                self.verify("Rapid Trigger press distance", |s| {
-                    all_named(s, |t, i| t.rt_press.get(i) == Some(&raw))
-                })
+                self.verify("Rapid Trigger press distance", |s| all_named(s, |t, i| t.rt_press.get(i) == Some(&raw)))
             }
             Cmd::SetRtLiftAll(raw) => {
                 self.kb()?.set_rt_lift_all(TravelDepth::from_raw(raw))?;
                 std::thread::sleep(MAGNETISM_SETTLE);
-                self.verify("Rapid Trigger release distance", |s| {
-                    all_named(s, |t, i| t.rt_lift.get(i) == Some(&raw))
-                })
+                self.verify("Rapid Trigger release distance", |s| all_named(s, |t, i| t.rt_lift.get(i) == Some(&raw)))
             }
             Cmd::EditKeys(keys, edit) => {
                 let trig = self.snap.as_ref().and_then(|s| s.triggers.clone()).ok_or_else(|| anyhow!("trigger settings not loaded"))?;
                 let want: Vec<KeyTrigger> = keys.iter().filter_map(|&p| trig.key(p)).map(|k| edit.apply(k)).collect();
                 self.write_triggers(&want)?;
-                self.verify("key settings", |s| {
-                    s.triggers.as_ref().is_some_and(|t| want.iter().all(|k| t.key(k.pos) == Some(*k)))
-                })
+                self.verify("key settings", |s| s.triggers.as_ref().is_some_and(|t| want.iter().all(|k| t.key(k.pos) == Some(*k))))
             }
             Cmd::SetKeyTriggers(keys) => {
                 self.write_triggers(&keys)?;
-                self.verify("key settings", |s| {
-                    s.triggers.as_ref().is_some_and(|t| keys.iter().all(|k| t.key(k.pos) == Some(*k)))
-                })
+                self.verify("key settings", |s| s.triggers.as_ref().is_some_and(|t| keys.iter().all(|k| t.key(k.pos) == Some(*k))))
             }
             Cmd::Depth(on) => {
                 if on && !self.depth {
@@ -1219,13 +1192,14 @@ impl Worker {
             }
             Cmd::GrabKeys(on) => {
                 if let Some(k) = self.keys.as_mut()
-                    && !k.grab(on) {
-                        eprintln!("fnky60: key travel: couldn't grab all of the keyboard's input devices");
-                        // Incomplete sets were reported when key travel started.
-                        if on && k.complete() {
-                            self.send(Event::Error("Couldn't hold the keyboard's input devices: its keys still type".into()));
-                        }
+                    && !k.grab(on)
+                {
+                    eprintln!("fnky60: key travel: couldn't grab all of the keyboard's input devices");
+                    // Incomplete sets were reported when key travel started.
+                    if on && k.complete() {
+                        self.send(Event::Error("Couldn't hold the keyboard's input devices: its keys still type".into()));
                     }
+                }
                 Ok(())
             }
             Cmd::CalibrateStart => {
@@ -1264,16 +1238,12 @@ impl Worker {
                 }
                 self.kb()?.set_snaptap_pair(a, b)?;
                 std::thread::sleep(MAGNETISM_SETTLE);
-                self.verify("Snap-Tap pair", |s| {
-                    s.snaptap.as_ref().is_some_and(|v| v.get(a as usize) == Some(&b) && v.get(b as usize) == Some(&a))
-                })
+                self.verify("Snap-Tap pair", |s| s.snaptap.as_ref().is_some_and(|v| v.get(a as usize) == Some(&b) && v.get(b as usize) == Some(&a)))
             }
             Cmd::ClearSnapTap(k) => {
                 self.kb()?.clear_snaptap(k)?;
                 std::thread::sleep(MAGNETISM_SETTLE);
-                self.verify("Snap-Tap pair removal", |s| {
-                    s.snaptap.as_ref().is_some_and(|v| v.get(k as usize) == Some(&0xFF))
-                })
+                self.verify("Snap-Tap pair removal", |s| s.snaptap.as_ref().is_some_and(|v| v.get(k as usize) == Some(&0xFF)))
             }
             Cmd::PlanRestore(backup) => {
                 self.refresh()?;
@@ -1345,8 +1315,7 @@ impl Worker {
             }
             Cmd::ResetKey { pos, layer } => {
                 let name = self.snap.as_ref().and_then(|s| s.key_names.get(pos as usize).cloned()).unwrap_or_default();
-                let action = default_action(&name, layer)
-                    .ok_or_else(|| anyhow!("{name} has no plain key to go back to"))?;
+                let action = default_action(&name, layer).ok_or_else(|| anyhow!("{name} has no plain key to go back to"))?;
                 self.set_key(pos, layer, &action)
             }
         }
@@ -1390,9 +1359,7 @@ impl Worker {
                 self.write_fn_keys(p, &[(pos, want)])?
             }
         }
-        self.verify("key", |s| {
-            s.slot(pos, layer).is_some_and(|k| KeyAction::from_config_bytes(k.raw) == KeyAction::from_config_bytes(want))
-        })?;
+        self.verify("key", |s| s.slot(pos, layer).is_some_and(|k| KeyAction::from_config_bytes(k.raw) == KeyAction::from_config_bytes(want)))?;
         // Guard: a key write must not touch any other key, on either layer.
         if let (Some(before), Some(after)) = (before, self.snap.as_ref().and_then(|s| s.keymap.clone())) {
             let names = self.snap.as_ref().map(|s| s.key_names.clone()).unwrap_or_default();
@@ -1548,11 +1515,7 @@ impl Worker {
             match back {
                 Ok(t) if t == saved => {}
                 _ => {
-                    return Err(FnWriteError::OtherProfile(format!(
-                        "profile {}'s Fn layer didn't go back as it was: restore its backup",
-                        src + 1
-                    ))
-                    .into());
+                    return Err(FnWriteError::OtherProfile(format!("profile {}'s Fn layer didn't go back as it was: restore its backup", src + 1)).into());
                 }
             }
             if copied.is_ok_and(|t| t == want) {
@@ -1568,17 +1531,19 @@ impl Worker {
         use monsgeek_transport::protocol::{Layer, MatrixPos};
         // Nothing is switched or written for another keyboard's backup.
         if let Some(cur) = &self.snap
-            && !crate::restore::same_keyboard(cur, backup) {
-                return Err(anyhow!(crate::restore::OTHER_KEYBOARD));
-            }
+            && !crate::restore::same_keyboard(cur, backup)
+        {
+            return Err(anyhow!(crate::restore::OTHER_KEYBOARD));
+        }
         // Profile first: everything else belongs to the active profile.
         if let Some(cur) = &self.snap
-            && cur.profile != backup.profile {
-                self.send(Event::Progress(format!("Switching to profile {}…", backup.profile + 1)));
-                let p = Profile::try_from(backup.profile).map_err(|_| anyhow!("bad profile"))?;
-                self.kb()?.set_profile(p)?;
-                std::thread::sleep(MAGNETISM_SETTLE);
-            }
+            && cur.profile != backup.profile
+        {
+            self.send(Event::Progress(format!("Switching to profile {}…", backup.profile + 1)));
+            let p = Profile::try_from(backup.profile).map_err(|_| anyhow!("bad profile"))?;
+            self.kb()?.set_profile(p)?;
+            std::thread::sleep(MAGNETISM_SETTLE);
+        }
         self.refresh()?;
         let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
         // Everything below goes to the active profile: never into the wrong one.
@@ -1654,37 +1619,40 @@ impl Worker {
                     None
                 };
                 let kb = self.kb()?;
-                let r: Result<()> = triggers.unwrap_or_else(|| (|| {
-                    match ch {
-                        Change::Profile(_) => {}
-                        Change::Led(l) => l.write(kb)?,
-                        Change::Rate(hz) => kb.set_polling_rate(*hz)?,
-                        Change::Debounce(ms) => kb.set_debounce(*ms)?,
-                        Change::Options(o) => kb.set_kb_options(&(*o).into())?,
-                        Change::Sleep(sl) => kb.set_sleep_time(&monsgeek_keyboard::SleepTimeSettings {
-                            idle_bt: sl.idle_bt,
-                            idle_24g: sl.idle_24g,
-                            deep_bt: sl.deep_bt,
-                            deep_24g: sl.deep_24g,
-                        })?,
-                        Change::Triggers(_) => {} // written below, it needs the whole device
-                        Change::Key { pos, raw, .. } => {
-                            iot_driver::keymap::set_key(kb, MatrixPos::new(*pos), Layer::Base, &KeyAction::from_config_bytes(*raw))?;
+                let r: Result<()> = triggers.unwrap_or_else(|| {
+                    (|| {
+                        match ch {
+                            Change::Profile(_) => {}
+                            Change::Led(l) => l.write(kb)?,
+                            Change::Rate(hz) => kb.set_polling_rate(*hz)?,
+                            Change::Debounce(ms) => kb.set_debounce(*ms)?,
+                            Change::Options(o) => kb.set_kb_options(&(*o).into())?,
+                            Change::Sleep(sl) => kb.set_sleep_time(&monsgeek_keyboard::SleepTimeSettings {
+                                idle_bt: sl.idle_bt,
+                                idle_24g: sl.idle_24g,
+                                deep_bt: sl.deep_bt,
+                                deep_24g: sl.deep_24g,
+                            })?,
+                            Change::Triggers(_) => {} // written below, it needs the whole device
+                            Change::Key { pos, raw, .. } => {
+                                iot_driver::keymap::set_key(kb, MatrixPos::new(*pos), Layer::Base, &KeyAction::from_config_bytes(*raw))?;
+                            }
+                            Change::SnapTapClear(k) => kb.clear_snaptap(*k)?,
+                            Change::SnapTapPair(a, b) => kb.set_snaptap_pair(*a, *b)?,
+                            Change::ColorSlot { slot, data } => kb.upload_userpic(*slot, data)?,
+                            Change::Macro(m) => write_macro(kb, m)?,
+                            Change::NotRestorable(_) => return Err(anyhow!("can't be restored by this app")),
+                            // Counted after the restore, when it is read again.
+                            Change::Unreadable(_) => {}
                         }
-                        Change::SnapTapClear(k) => kb.clear_snaptap(*k)?,
-                        Change::SnapTapPair(a, b) => kb.set_snaptap_pair(*a, *b)?,
-                        Change::ColorSlot { slot, data } => kb.upload_userpic(*slot, data)?,
-                        Change::Macro(m) => write_macro(kb, m)?,
-                        Change::NotRestorable(_) => return Err(anyhow!("can't be restored by this app")),
-                        // Counted after the restore, when it is read again.
-                        Change::Unreadable(_) => {}
-                    }
-                    Ok(())
-                })());
+                        Ok(())
+                    })()
+                });
                 if let (Ok(()), Change::Key { pos, layer: KeyLayer::Base, raw }) = (&r, ch)
-                    && let Some(slot) = base_now.get_mut(*pos as usize) {
-                        *slot = *raw;
-                    }
+                    && let Some(slot) = base_now.get_mut(*pos as usize)
+                {
+                    *slot = *raw;
+                }
                 if ch.touches_magnetism() {
                     std::thread::sleep(Duration::from_millis(60));
                 }
@@ -1700,20 +1668,14 @@ impl Worker {
             self.refresh()?;
             let now = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
             cur = self.with_extras(now, backup);
-            changes = crate::restore::plan(&cur, backup)
-                .into_iter()
-                .filter(|c| !matches!(c, Change::NotRestorable(_) | Change::Unreadable(_)))
-                .collect();
+            changes = crate::restore::plan(&cur, backup).into_iter().filter(|c| !matches!(c, Change::NotRestorable(_) | Change::Unreadable(_))).collect();
             if changes.is_empty() {
                 break;
             }
         }
         failed.append(&mut never);
         let now = cur;
-        let left: Vec<Change> = crate::restore::plan(&now, backup)
-            .into_iter()
-            .filter(|c| !matches!(c, Change::NotRestorable(_)))
-            .collect();
+        let left: Vec<Change> = crate::restore::plan(&now, backup).into_iter().filter(|c| !matches!(c, Change::NotRestorable(_))).collect();
         // Parts that still can't be read aren't known to be restored: name them.
         for c in left.iter().filter(|c| matches!(c, Change::Unreadable(_))) {
             failed.push(c.describe(&now));
@@ -1819,11 +1781,7 @@ impl Worker {
             Key(u8, u8, Vec<u8>),
             Table(u8, Vec<u16>),
         }
-        let trig = self
-            .snap
-            .as_ref()
-            .and_then(|s| s.triggers.clone())
-            .ok_or_else(|| anyhow!("trigger settings not loaded"))?;
+        let trig = self.snap.as_ref().and_then(|s| s.triggers.clone()).ok_or_else(|| anyhow!("trigger settings not loaded"))?;
         let force_table = cfg!(debug_assertions) && std::env::var_os("FNKY60_TABLE_WRITES").is_some();
         let mut writes = Vec::new();
         for (sub, table, get) in [
@@ -1873,10 +1831,7 @@ impl Worker {
                     let pages = bytes.len().div_ceil(56);
                     for (page, chunk) in bytes.chunks(56).enumerate() {
                         let commit = last && page + 1 == pages;
-                        let cmd = SetMultiMagnetismCommand {
-                            header: SetMultiMagnetismHeader::paged(sub, page as u8, commit),
-                            payload: chunk.to_vec(),
-                        };
+                        let cmd = SetMultiMagnetismCommand { header: SetMultiMagnetismHeader::paged(sub, page as u8, commit), payload: chunk.to_vec() };
                         tr.send_with_delay(&cmd, if commit { 250 } else { 30 })?;
                     }
                 }
@@ -1896,11 +1851,7 @@ impl Worker {
         let s = monsgeek_transport::protocol::MacroSlot::try_from(slot / 2).map_err(|_| anyhow!("bad macro slot"))?;
         let raw = self.kb()?.get_macro(s)?;
         let (repeat, events) = monsgeek_keyboard::parse_macro_events(&raw);
-        Ok(Macro {
-            slot,
-            repeat,
-            steps: events.iter().map(|e| MacroStep { code: e.keycode, down: e.is_down, delay: e.delay_ms }).collect(),
-        })
+        Ok(Macro { slot, repeat, steps: events.iter().map(|e| MacroStep { code: e.keycode, down: e.is_down, delay: e.delay_ms }).collect() })
     }
 
     fn read_macros(&self) -> Result<Vec<Macro>> {
@@ -1928,11 +1879,7 @@ impl Worker {
     fn backup(&mut self) {
         match self.backup_file(false) {
             Ok((p, _)) => self.send(Event::BackupSaved(p)),
-            Err(e) => self.send(Event::Report {
-                heading: "Backup failed".into(),
-                summary: format!("No backup was saved: {e:#}."),
-                details: Vec::new(),
-            }),
+            Err(e) => self.send(Event::Report { heading: "Backup failed".into(), summary: format!("No backup was saved: {e:#}."), details: Vec::new() }),
         }
     }
 
@@ -1965,10 +1912,7 @@ impl Worker {
             Ok((path, missing)) => {
                 st.next = Some(Instant::now() + AUTO_BACKUP_RETRY);
                 self.send(Event::BackupSaved(path));
-                self.send(Event::Error(format!(
-                    "The automatic backup doesn't have {}: they couldn't be read. {again}",
-                    missing.join(", ")
-                )));
+                self.send(Event::Error(format!("The automatic backup doesn't have {}: they couldn't be read. {again}", missing.join(", "))));
             }
             Err(e) => {
                 st.next = Some(Instant::now() + AUTO_BACKUP_RETRY);
@@ -2121,9 +2065,8 @@ pub fn missing_parts(s: &Snapshot, extras: bool) -> Vec<&'static str> {
     if s.debounce.is_none() || s.options.is_none() || s.sleep.is_none() {
         out.push("the keyboard settings");
     }
-    let triggers_ok = s.triggers.as_ref().is_some_and(|t| {
-        [&t.press, &t.lift, &t.rt_press, &t.rt_lift].iter().all(|v| every_key(v.len())) && every_key(t.modes.len())
-    });
+    let triggers_ok =
+        s.triggers.as_ref().is_some_and(|t| [&t.press, &t.lift, &t.rt_press, &t.rt_lift].iter().all(|v| every_key(v.len())) && every_key(t.modes.len()));
     if !triggers_ok {
         out.push("the actuation settings");
     }
@@ -2151,11 +2094,7 @@ pub fn missing_parts(s: &Snapshot, extras: bool) -> Vec<&'static str> {
 /// Checks must use `.get(i)`: the tables can be shorter than the key list.
 fn all_named(s: &Snapshot, check: impl Fn(&Triggers, usize) -> bool) -> bool {
     let Some(t) = s.triggers.as_ref() else { return false };
-    s.key_names
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| !n.is_empty())
-        .all(|(i, _)| check(t, i))
+    s.key_names.iter().enumerate().filter(|(_, n)| !n.is_empty()).all(|(i, _)| check(t, i))
 }
 
 /// Corrections to the device database, checked by pressing the keys with the
@@ -2180,7 +2119,6 @@ fn fix_key_names(device_id: Option<i32>, names: &mut Vec<String>) {
 pub fn backup_dir() -> PathBuf {
     gtk::glib::user_data_dir().join("fnky60").join("backups")
 }
-
 
 /// Real pairs only: both keys named and pointing at each other, each pair once (a < b).
 pub fn snaptap_pairs(s: &Snapshot) -> Vec<(u8, u8)> {
@@ -2211,7 +2149,14 @@ mod tests {
             debounce: Some(1),
             options: Some(Options { os_mode: 0, fn_layer: 0, anti_mistouch: false, rt_stability: 0, wasd_swap: false }),
             sleep: Some(Sleep::default()),
-            triggers: Some(Triggers { press: vec![1; n], lift: vec![1; n], rt_press: vec![1; n], rt_lift: vec![1; n], modes: vec![0; n], ..Default::default() }),
+            triggers: Some(Triggers {
+                press: vec![1; n],
+                lift: vec![1; n],
+                rt_press: vec![1; n],
+                rt_lift: vec![1; n],
+                modes: vec![0; n],
+                ..Default::default()
+            }),
             keymap: Some(Keymap { base: vec![slot.clone(); n], fn_layer: Some(vec![slot; n]) }),
             snaptap: Some(vec![0xFF; n]),
             colors: Some(vec![vec![0; 6]; COLOR_SLOTS as usize]),

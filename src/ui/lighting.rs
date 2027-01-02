@@ -3,11 +3,11 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
-use super::widgets::{keyboard_card, scale_row};
 use super::Ctx;
+use super::widgets::{keyboard_card, scale_row};
 use crate::device::{Cmd, Led, Snapshot};
-use crate::ledcolor;
 use crate::keyboard_view::KeyboardView;
+use crate::ledcolor;
 
 /// Effects that run on the keyboard by themselves. Music, screen sync and
 /// per-key pictures need the PC to stream data, so they are left out for now.
@@ -218,9 +218,7 @@ impl Lighting {
         let led = if self.off_selected() { Led { brightness: 0, ..led } } else { led };
         let level = 0.25 + led.brightness as f64 * 0.1875;
         let base = (0.086, 0.086, 0.086);
-        let mix = |c: (f64, f64, f64)| {
-            (base.0 + (c.0 - base.0) * level, base.1 + (c.1 - base.1) * level, base.2 + (c.2 - base.2) * level)
-        };
+        let mix = |c: (f64, f64, f64)| (base.0 + (c.0 - base.0) * level, base.1 + (c.1 - base.1) * level, base.2 + (c.2 - base.2) * level);
         let rgb = (led.rgb[0] as f64 / 255.0, led.rgb[1] as f64 / 255.0, led.rgb[2] as f64 / 255.0);
         let mut updates = Vec::new();
         self.view.for_each_key(|i, _, k| {

@@ -8,8 +8,8 @@ use adw::prelude::*;
 use super::Ctx;
 use super::widgets::{keyboard_card, toggle_group};
 use crate::device::{COLOR_SLOTS, Cmd, Led, MODE_OWN_COLORS, Snapshot};
-use crate::ledcolor;
 use crate::keyboard_view::KeyboardView;
+use crate::ledcolor;
 
 /// Quick colors next to the color picker.
 const SWATCHES: [(&str, [u8; 3]); 6] = [
@@ -63,10 +63,7 @@ impl Colors {
         top.add(&srow);
         let show = gtk::Button::builder().label("Show on the keyboard").valign(gtk::Align::Center).build();
         show.add_css_class("pill");
-        let show_row = adw::ActionRow::builder()
-            .title("Lighting")
-            .subtitle("Switches the lighting to this slot's colors")
-            .build();
+        let show_row = adw::ActionRow::builder().title("Lighting").subtitle("Switches the lighting to this slot's colors").build();
         show_row.add_suffix(&show);
         top.add(&show_row);
         page.add(&top);

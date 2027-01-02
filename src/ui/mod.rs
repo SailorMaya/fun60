@@ -5,12 +5,12 @@ pub mod appearance;
 mod calibration;
 mod colors;
 mod keymap;
-mod macros;
-mod snaptap;
-mod updates;
 mod lighting;
+mod macros;
 mod overview;
 mod settings;
+mod snaptap;
+mod updates;
 pub mod widgets;
 
 use std::cell::{Cell, RefCell};
@@ -156,11 +156,8 @@ pub fn build(app: &adw::Application) {
     pages.add_named(&macros.page, Some("macros"));
     pages.add_named(&settings.page, Some("settings"));
 
-    let searching = adw::StatusPage::builder()
-        .icon_name("input-keyboard-symbolic")
-        .title("Plug in your FUN60")
-        .description("Looking for the keyboard…")
-        .build();
+    let searching =
+        adw::StatusPage::builder().icon_name("input-keyboard-symbolic").title("Plug in your FUN60").description("Looking for the keyboard…").build();
     let main = gtk::Stack::new();
     main.set_transition_type(gtk::StackTransitionType::Crossfade);
     main.add_named(&searching, Some("searching"));
@@ -226,11 +223,7 @@ pub fn build(app: &adw::Application) {
         .height_request(400)
         .content(&split)
         .build();
-    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MaxWidth,
-        640.0,
-        adw::LengthUnit::Sp,
-    ));
+    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 640.0, adw::LengthUnit::Sp));
     bp.add_setter(&split, "collapsed", Some(&true.to_value()));
     window.add_breakpoint(bp);
 
@@ -296,7 +289,23 @@ pub fn build(app: &adw::Application) {
         });
     }
 
-    let ui = Rc::new(Ui { ctx, window: window.clone(), title: content_title.clone(), main, searching, device_card, list, overview, lighting, colors, actuation, snaptap, keymap, macros, settings });
+    let ui = Rc::new(Ui {
+        ctx,
+        window: window.clone(),
+        title: content_title.clone(),
+        main,
+        searching,
+        device_card,
+        list,
+        overview,
+        lighting,
+        colors,
+        actuation,
+        snaptap,
+        keymap,
+        macros,
+        settings,
+    });
     glib::spawn_future_local(async move {
         while let Ok(ev) = ev_rx.recv().await {
             ui.handle(ev);
@@ -332,7 +341,11 @@ impl Ui {
                 Event::Snapshot(_) => eprintln!("event: Snapshot"),
                 Event::Depth { .. } => {}
                 Event::RestorePlan { changes, .. } => eprintln!("event: RestorePlan {changes:?}"),
-                Event::Macros(list) => eprintln!("event: Macros {} slots, used: {:?}", list.len(), list.iter().filter(|m| !m.steps.is_empty()).map(|m| (m.slot, m.repeat, m.steps.len())).collect::<Vec<_>>()),
+                Event::Macros(list) => eprintln!(
+                    "event: Macros {} slots, used: {:?}",
+                    list.len(),
+                    list.iter().filter(|m| !m.steps.is_empty()).map(|m| (m.slot, m.repeat, m.steps.len())).collect::<Vec<_>>()
+                ),
                 Event::Colors { slot, data } => eprintln!("event: Colors slot {slot}, {} bytes, first {:?}", data.len(), &data[..data.len().min(12)]),
                 other => eprintln!("event: {other:?}"),
             }
@@ -552,7 +565,8 @@ impl Ui {
             "macro2" => {
                 // Macro 2 (slot 2) must be empty: save "hi", check it reads back, delete it.
                 use crate::device::{Macro, MacroStep};
-                let steps = [(0x0B, true), (0x0B, false), (0x0C, true), (0x0C, false)].iter().map(|&(code, down)| MacroStep { code, down, delay: 30 }).collect();
+                let steps =
+                    [(0x0B, true), (0x0B, false), (0x0C, true), (0x0C, false)].iter().map(|&(code, down)| MacroStep { code, down, delay: 30 }).collect();
                 eprintln!("self-test: save a long macro as Macro 2, then 'hi' over it (must read back exactly), then delete it");
                 let long = (0..20).map(|i| MacroStep { code: 0x04, down: i % 2 == 0, delay: 1000 }).collect();
                 self.ctx.send_always(Cmd::SaveMacro(Macro { slot: 2, repeat: 1, steps: long }));
@@ -635,9 +649,7 @@ impl Ui {
             "plan" => {
                 eprintln!("self-test: plan for the current state");
                 self.ctx.send_always(Cmd::PlanRestore(Box::new(s.clone())));
-                let mut files: Vec<_> = std::fs::read_dir(crate::device::backup_dir())
-                    .map(|d| d.flatten().map(|f| f.path()).collect())
-                    .unwrap_or_default();
+                let mut files: Vec<_> = std::fs::read_dir(crate::device::backup_dir()).map(|d| d.flatten().map(|f| f.path()).collect()).unwrap_or_default();
                 files.sort();
                 for f in files {
                     if let Some(b) = std::fs::read_to_string(&f).ok().and_then(|j| serde_json::from_str::<Snapshot>(&j).ok()) {
@@ -671,7 +683,9 @@ impl Ui {
                     self.ctx.send_always(Cmd::ResetKey { pos: 8, layer: KeyLayer::Base });
                 }
             }
-            other => eprintln!("self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, showcolors, macros, rtkey, fnremap, restore, otherprofile, macro2, backup, backupall, plan)"),
+            other => eprintln!(
+                "self-test: unknown mode {other:?}, doing nothing (all, base, fn, sleep, snaptap, colors, showcolors, macros, rtkey, fnremap, restore, otherprofile, macro2, backup, backupall, plan)"
+            ),
         }
         // colors and macros write once their data has arrived; they ping from there.
         if !matches!(mode.as_str(), "colors" | "macros") {
@@ -755,18 +769,9 @@ impl Ui {
 
 /// A list of lines for a dialog, scrolling once it is long.
 fn detail_list(items: &[String]) -> gtk::ScrolledWindow {
-    let label = gtk::Label::builder()
-        .label(items.iter().map(|c| format!("• {c}")).collect::<Vec<_>>().join("\n"))
-        .xalign(0.0)
-        .wrap(true)
-        .selectable(true)
-        .build();
-    gtk::ScrolledWindow::builder()
-        .child(&label)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .max_content_height(320)
-        .build()
+    let label =
+        gtk::Label::builder().label(items.iter().map(|c| format!("• {c}")).collect::<Vec<_>>().join("\n")).xalign(0.0).wrap(true).selectable(true).build();
+    gtk::ScrolledWindow::builder().child(&label).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).max_content_height(320).build()
 }
 
 /// FNKY60_DEMO: a stand-in for the device thread that shows a backup file and
@@ -816,9 +821,7 @@ fn other_driver_running() -> bool {
     dir.flatten().any(|e| {
         let name = e.file_name();
         let pid = name.to_string_lossy();
-        pid.chars().all(|c| c.is_ascii_digit())
-            && pid != me
-            && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "iot_driver")
+        pid.chars().all(|c| c.is_ascii_digit()) && pid != me && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "iot_driver")
     })
 }
 

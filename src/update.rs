@@ -90,16 +90,7 @@ fn run(cmd: &mut Command) -> Result<Vec<u8>> {
 pub fn latest() -> Result<Release> {
     let path = format!("repos/{REPO}/releases/latest");
     let url = format!("https://api.github.com/{path}");
-    let curl = run(Command::new("curl").args([
-        "-fsSL",
-        "--max-time",
-        "15",
-        "-H",
-        "Accept: application/vnd.github+json",
-        "-A",
-        "fnky60-update-check",
-        &url,
-    ]));
+    let curl = run(Command::new("curl").args(["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", "-A", "fnky60-update-check", &url]));
     match curl {
         Ok(json) => parse_release(&json),
         Err(curl_err) => match run(Command::new("timeout").args(["20", "gh", "api", &path])) {
@@ -112,8 +103,7 @@ pub fn latest() -> Result<Release> {
 /// Whether "Update now" can work: not a packaged build, and the source folder is still
 /// there and is a git checkout.
 pub fn can_self_update() -> bool {
-    PACKAGED.is_none()
-        && Path::new(SOURCE_DIR).join(".git").exists() && Path::new(SOURCE_DIR).join("install.sh").exists()
+    PACKAGED.is_none() && Path::new(SOURCE_DIR).join(".git").exists() && Path::new(SOURCE_DIR).join("install.sh").exists()
 }
 
 /// Pull the new version and install it. Blocking and slow (it compiles): off the UI thread.

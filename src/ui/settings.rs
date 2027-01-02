@@ -77,10 +77,7 @@ impl Settings {
             .model(&gtk::StringList::new(&["Windows", "macOS"]))
             .build();
         let wasd = adw::SwitchRow::builder().title("Swap WASD and the arrow keys").build();
-        let anti = adw::SwitchRow::builder()
-            .title("Ignore accidental touches")
-            .subtitle("The keyboard's anti-mistouch setting")
-            .build();
+        let anti = adw::SwitchRow::builder().title("Ignore accidental touches").subtitle("The keyboard's anti-mistouch setting").build();
         let rt_stab = adw::ComboRow::builder()
             .title("Rapid Trigger stability")
             .subtitle("Waits a moment before Rapid Trigger reacts, against jitter")
@@ -113,10 +110,8 @@ impl Settings {
         let calibration = super::calibration::Calibration::new(ctx.clone());
         let cal_btn = gtk::Button::builder().label("Calibrate…").valign(gtk::Align::Center).build();
         cal_btn.add_css_class("pill");
-        let cal = adw::ActionRow::builder()
-            .title("Calibration")
-            .subtitle("Measure every switch again, if keys trigger too early, too late or not at all")
-            .build();
+        let cal =
+            adw::ActionRow::builder().title("Calibration").subtitle("Measure every switch again, if keys trigger too early, too late or not at all").build();
         cal.add_suffix(&cal_btn);
         maint.add(&cal);
         {
@@ -126,16 +121,11 @@ impl Settings {
         let reset_btn = gtk::Button::builder().label("Factory reset…").valign(gtk::Align::Center).build();
         reset_btn.add_css_class("pill");
         reset_btn.add_css_class("destructive-action");
-        let reset = adw::ActionRow::builder()
-            .title("Factory reset")
-            .subtitle("Everything on the keyboard back to factory settings. A backup is saved first.")
-            .build();
+        let reset =
+            adw::ActionRow::builder().title("Factory reset").subtitle("Everything on the keyboard back to factory settings. A backup is saved first.").build();
         reset.add_suffix(&reset_btn);
         maint.add(&reset);
-        let fw = adw::ActionRow::builder()
-            .title("Firmware updates")
-            .subtitle("Left out of this app on purpose")
-            .build();
+        let fw = adw::ActionRow::builder().title("Firmware updates").subtitle("Left out of this app on purpose").build();
         fw.set_sensitive(false);
         maint.add(&fw);
         page.add(&maint);

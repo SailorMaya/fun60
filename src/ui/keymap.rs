@@ -51,10 +51,7 @@ impl Keymap {
 
         let top = adw::PreferencesGroup::new();
         let layers = toggle_group(&[("base".into(), "Base layer".into()), ("fn".into(), "Fn layer".into())]);
-        let lrow = adw::ActionRow::builder()
-            .title("Layer")
-            .subtitle("The Fn layer is what keys do while you hold Fn")
-            .build();
+        let lrow = adw::ActionRow::builder().title("Layer").subtitle("The Fn layer is what keys do while you hold Fn").build();
         lrow.add_suffix(&layers);
         top.add(&lrow);
         let fn_row = adw::ActionRow::builder()
@@ -68,9 +65,7 @@ impl Keymap {
         page.add(&top);
 
         let view = KeyboardView::new(false);
-        let hint = gtk::Label::new(Some(
-            "Click a key, then pick what it should do. Pink text shows keys that are changed from their default.",
-        ));
+        let hint = gtk::Label::new(Some("Click a key, then pick what it should do. Pink text shows keys that are changed from their default."));
         let kg = adw::PreferencesGroup::new();
         kg.add(&keyboard_card(&view, &hint));
         page.add(&kg);
@@ -263,10 +258,7 @@ impl Keymap {
         if s.keymap.is_none() {
             self.set_editable(false, Some("The key table couldn't be read from the keyboard."));
         } else if layer == KeyLayer::Base && !keeps_fn(s, pos, "Disabled") {
-            self.set_editable(
-                false,
-                Some("This is the only key that works as Fn. Make another key Fn first, then this one can change."),
-            );
+            self.set_editable(false, Some("This is the only key that works as Fn. Make another key Fn first, then this one can change."));
         } else {
             self.set_editable(true, None);
         }
@@ -304,11 +296,8 @@ impl Keymap {
                 KeyLayer::Fn => slot.action == "Disabled",
             };
             let sub = if is_default { None } else { Some((short(&slot.action), layer == KeyLayer::Base)) };
-            let tip = if layer == KeyLayer::Fn && slot.action == "Disabled" {
-                "Fn + this key: nothing extra".to_string()
-            } else {
-                format!("sends {}", slot.action)
-            };
+            let tip =
+                if layer == KeyLayer::Fn && slot.action == "Disabled" { "Fn + this key: nothing extra".to_string() } else { format!("sends {}", slot.action) };
             updates.push((i, sub, Some(tip)));
         });
         for (i, sub, tip) in updates {
@@ -357,11 +346,6 @@ fn short(a: &str) -> String {
     if let Ok(iot_driver::key_action::KeyAction::Macro { index, .. }) = a.parse() {
         return crate::device::macro_label(index);
     }
-    let s = a
-        .replace("Volume ", "Vol ")
-        .replace("Brightness", "Bri")
-        .replace("Previous", "Prev")
-        .replace("Application", "Menu")
-        .replace("Escape", "Esc");
+    let s = a.replace("Volume ", "Vol ").replace("Brightness", "Bri").replace("Previous", "Prev").replace("Application", "Menu").replace("Escape", "Esc");
     if s.chars().count() > 9 { format!("{}…", s.chars().take(8).collect::<String>()) } else { s }
 }

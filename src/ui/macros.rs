@@ -13,11 +13,8 @@ use crate::keyboard_view::KeyboardView;
 use crate::macros;
 
 /// How a key plays its macro: (driver suffix, label); the index is the firmware's kind byte.
-const KINDS: [(&str, &str); 3] = [
-    ("", "Plays it on each press"),
-    (",toggle", "Press to start, press again to stop"),
-    (",hold", "Repeats while held, stops when let go"),
-];
+const KINDS: [(&str, &str); 3] =
+    [("", "Plays it on each press"), (",toggle", "Press to start, press again to stop"), (",hold", "Repeats while held, stops when let go")];
 
 /// A key that plays a macro.
 struct Use {
@@ -107,32 +104,22 @@ impl Macros {
         let rec_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         rec_box.set_margin_top(12);
         rec_box.set_margin_bottom(12);
-        let rec_hint = gtk::Label::builder()
-            .label("Records the keys you press in this window. Click again to stop.")
-            .xalign(0.0)
-            .wrap(true)
-            .hexpand(true)
-            .build();
+        let rec_hint =
+            gtk::Label::builder().label("Records the keys you press in this window. Click again to stop.").xalign(0.0).wrap(true).hexpand(true).build();
         rec_hint.add_css_class("dim-label");
         rec_box.append(&rec_hint);
         rec_box.append(&record);
         editor.add(&rec_box);
 
         let opts = adw::PreferencesGroup::new();
-        let text = adw::EntryRow::builder()
-            .title("Or type the text it should type (as on a US keyboard)")
-            .show_apply_button(true)
-            .build();
+        let text = adw::EntryRow::builder().title("Or type the text it should type (as on a US keyboard)").show_apply_button(true).build();
         let delay = adw::SpinRow::builder()
             .title("Pause between keys")
             .subtitle("Milliseconds")
             .adjustment(&gtk::Adjustment::new(20.0, 0.0, 2000.0, 5.0, 50.0, 0.0))
             .build();
-        let keep_timing = adw::SwitchRow::builder()
-            .title("Keep the recorded timing")
-            .subtitle("Off: use the pause above between all keys")
-            .active(true)
-            .build();
+        let keep_timing =
+            adw::SwitchRow::builder().title("Keep the recorded timing").subtitle("Off: use the pause above between all keys").active(true).build();
         let repeat = adw::SpinRow::builder()
             .title("Plays per press")
             .subtitle("For keys set to play it on each press")
@@ -170,10 +157,7 @@ impl Macros {
         let lrow = adw::ActionRow::builder().title("Layer").build();
         lrow.add_suffix(&layers);
         assign.add(&lrow);
-        let kind = adw::ComboRow::builder()
-            .title("How the key plays it")
-            .model(&gtk::StringList::new(&KINDS.map(|k| k.1)))
-            .build();
+        let kind = adw::ComboRow::builder().title("How the key plays it").model(&gtk::StringList::new(&KINDS.map(|k| k.1))).build();
         assign.add(&kind);
         let view = KeyboardView::new(false);
         let hint = gtk::Label::new(Some("Click the key that should play this macro."));
@@ -431,13 +415,14 @@ impl Macros {
         let m = self.clone();
         controller.connect_key_pressed(move |_, _, code, _| {
             if let Some(r) = rec.borrow_mut().as_mut()
-                && let Some(h) = macros::evdev_to_hid(code.saturating_sub(8)) {
-                    // Ignore auto-repeat while a key is held.
-                    let held = r.events.iter().rev().find(|e| e.0 == h).is_some_and(|e| e.1);
-                    if !held {
-                        r.events.push((h, true, r.start.elapsed().as_millis() as u64));
-                    }
+                && let Some(h) = macros::evdev_to_hid(code.saturating_sub(8))
+            {
+                // Ignore auto-repeat while a key is held.
+                let held = r.events.iter().rev().find(|e| e.0 == h).is_some_and(|e| e.1);
+                if !held {
+                    r.events.push((h, true, r.start.elapsed().as_millis() as u64));
                 }
+            }
             m.show_recording();
             gtk::glib::Propagation::Stop
         });
@@ -446,9 +431,10 @@ impl Macros {
         controller.connect_key_released(move |_, _, code, _| {
             if let Some(r) = rec.borrow_mut().as_mut()
                 && let Some(h) = macros::evdev_to_hid(code.saturating_sub(8))
-                    && r.events.iter().any(|e| e.0 == h) {
-                        r.events.push((h, false, r.start.elapsed().as_millis() as u64));
-                    }
+                && r.events.iter().any(|e| e.0 == h)
+            {
+                r.events.push((h, false, r.start.elapsed().as_millis() as u64));
+            }
             m.show_recording();
         });
         root.add_controller(controller.clone());
@@ -606,13 +592,14 @@ impl Macros {
         let check = |slots: &[crate::device::KeySlot], layer: KeyLayer, out: &mut Vec<Use>| {
             for (i, k) in slots.iter().enumerate() {
                 if let KeyAction::Macro { index, kind } = KeyAction::from_config_bytes(k.raw)
-                    && index == slot {
-                        let name = s.key_names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or(format!("#{i}"));
-                        let prefix = if layer == KeyLayer::Fn { "Fn+" } else { "" };
-                        // An unknown kind shows as "on each press", so saving sets a known one.
-                        let kind = if (kind as usize) < KINDS.len() { kind } else { 0 };
-                        out.push(Use { pos: i as u8, layer, kind, name: format!("{prefix}{name}") });
-                    }
+                    && index == slot
+                {
+                    let name = s.key_names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or(format!("#{i}"));
+                    let prefix = if layer == KeyLayer::Fn { "Fn+" } else { "" };
+                    // An unknown kind shows as "on each press", so saving sets a known one.
+                    let kind = if (kind as usize) < KINDS.len() { kind } else { 0 };
+                    out.push(Use { pos: i as u8, layer, kind, name: format!("{prefix}{name}") });
+                }
             }
         };
         check(&km.base, KeyLayer::Base, &mut out);
@@ -666,11 +653,7 @@ impl Macros {
                 sub.push_str(&format!(", {} times", x.repeat));
             }
             sub.push_str(&if keys.is_empty() { " · not on a key".to_string() } else { format!(" · on {}", keys.join(", ")) });
-            let r = adw::ActionRow::builder()
-                .title(macro_label(x.slot))
-                .subtitle(gtk::glib::markup_escape_text(&sub).as_str())
-                .activatable(true)
-                .build();
+            let r = adw::ActionRow::builder().title(macro_label(x.slot)).subtitle(gtk::glib::markup_escape_text(&sub).as_str()).activatable(true).build();
             r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             let m = self.clone();
             let x2 = x.clone();

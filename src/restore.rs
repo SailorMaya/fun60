@@ -3,7 +3,6 @@
 //! Only differences are written, so restoring a backup that matches the keyboard
 //! writes nothing at all.
 
-
 use crate::device::{KeyLayer, Led, Options, Sleep, Snapshot};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,10 +15,17 @@ pub enum Change {
     Sleep(Sleep),
     /// Actuation, release and Rapid Trigger of the keys that differ, written as one batch.
     Triggers(Vec<crate::device::KeyTrigger>),
-    Key { pos: u8, layer: KeyLayer, raw: [u8; 4] },
+    Key {
+        pos: u8,
+        layer: KeyLayer,
+        raw: [u8; 4],
+    },
     SnapTapClear(u8),
     SnapTapPair(u8, u8),
-    ColorSlot { slot: u8, data: Vec<u8> },
+    ColorSlot {
+        slot: u8,
+        data: Vec<u8>,
+    },
     Macro(crate::device::Macro),
     NotRestorable(String),
     /// The backup has this part, but it couldn't be read from the keyboard, so it
@@ -29,10 +35,7 @@ pub enum Change {
 
 impl Change {
     pub fn touches_magnetism(&self) -> bool {
-        matches!(
-            self,
-            Change::Triggers(_) | Change::SnapTapClear(_) | Change::SnapTapPair(..)
-        )
+        matches!(self, Change::Triggers(_) | Change::SnapTapClear(_) | Change::SnapTapPair(..))
     }
 
     pub fn describe(&self, cur: &Snapshot) -> String {
@@ -101,45 +104,41 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
         out.push(Change::Profile(backup.profile));
     }
     if let Some(l) = backup.led
-        && !cur.led.is_some_and(|c| c.matches(&l) && (l.mode == crate::device::MODE_OWN_COLORS || c.rgb == l.rgb)) {
-            out.push(Change::Led(l));
-        }
+        && !cur.led.is_some_and(|c| c.matches(&l) && (l.mode == crate::device::MODE_OWN_COLORS || c.rgb == l.rgb))
+    {
+        out.push(Change::Led(l));
+    }
     if backup.polling_rate != 0 && backup.polling_rate != cur.polling_rate {
         out.push(Change::Rate(backup.polling_rate));
     }
     if let Some(d) = backup.debounce
-        && cur.debounce != Some(d) {
-            out.push(Change::Debounce(d));
-        }
+        && cur.debounce != Some(d)
+    {
+        out.push(Change::Debounce(d));
+    }
     if let Some(o) = backup.options
-        && cur.options != Some(o) {
-            out.push(Change::Options(o));
-        }
+        && cur.options != Some(o)
+    {
+        out.push(Change::Options(o));
+    }
     if let Some(sl) = backup.sleep
-        && cur.sleep != Some(sl) {
-            out.push(Change::Sleep(sl));
-        }
+        && cur.sleep != Some(sl)
+    {
+        out.push(Change::Sleep(sl));
+    }
 
     // A part the backup has but the keyboard didn't give is never skipped quietly.
     let unread = |has_backup: bool, has_cur: bool, what| (has_backup && !has_cur).then_some(Change::Unreadable(what));
     out.extend(unread(backup.triggers.is_some(), cur.triggers.is_some(), "the actuation settings"));
     out.extend(unread(backup.keymap.is_some(), cur.keymap.is_some(), "the key assignments"));
-    out.extend(unread(
-        backup.keymap.as_ref().is_some_and(|k| k.fn_layer.is_some()),
-        cur.keymap.as_ref().is_none_or(|k| k.fn_layer.is_some()),
-        "the Fn layer",
-    ));
+    out.extend(unread(backup.keymap.as_ref().is_some_and(|k| k.fn_layer.is_some()), cur.keymap.as_ref().is_none_or(|k| k.fn_layer.is_some()), "the Fn layer"));
     out.extend(unread(backup.colors.is_some(), cur.colors.is_some(), "the key colors"));
     out.extend(unread(backup.macros.is_some(), cur.macros.is_some(), "the macros"));
     out.extend(unread(backup.snaptap.is_some(), cur.snaptap.is_some(), "the Snap-Tap pairs"));
 
     if let (Some(b), Some(c)) = (&backup.triggers, &cur.triggers) {
         let at = |v: &Vec<u16>, i: usize| v.get(i).copied().unwrap_or(0);
-        let keys: Vec<_> = named(cur)
-            .filter_map(|i| Some((b.key(i as u8)?, c.key(i as u8)?)))
-            .filter(|(bk, ck)| bk != ck)
-            .map(|(bk, _)| bk)
-            .collect();
+        let keys: Vec<_> = named(cur).filter_map(|i| Some((b.key(i as u8)?, c.key(i as u8)?))).filter(|(bk, ck)| bk != ck).map(|(bk, _)| bk).collect();
         if !keys.is_empty() {
             out.push(Change::Triggers(keys));
         }
@@ -158,23 +157,26 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
         let mut fn_layer = Vec::new();
         for i in named(cur) {
             if let (Some(bs), Some(cs)) = (b.base.get(i), c.base.get(i))
-                && !same(bs.raw, cs.raw) {
-                    base.push(Change::Key { pos: i as u8, layer: KeyLayer::Base, raw: bs.raw });
-                }
+                && !same(bs.raw, cs.raw)
+            {
+                base.push(Change::Key { pos: i as u8, layer: KeyLayer::Base, raw: bs.raw });
+            }
             if let (Some(bf), Some(cf)) = (&b.fn_layer, &c.fn_layer)
                 && let (Some(bs), Some(cs)) = (bf.get(i), cf.get(i))
-                    && !same(bs.raw, cs.raw) {
-                        fn_layer.push(Change::Key { pos: i as u8, layer: KeyLayer::Fn, raw: bs.raw });
-                    }
+                && !same(bs.raw, cs.raw)
+            {
+                fn_layer.push(Change::Key { pos: i as u8, layer: KeyLayer::Fn, raw: bs.raw });
+            }
         }
         // At least one Fn key must remain, at the end and at every step on the way:
         // keys that become Fn are written first.
         let mut after: Vec<[u8; 4]> = c.base.iter().map(|k| k.raw).collect();
         for ch in &base {
             if let Change::Key { pos, raw, .. } = ch
-                && let Some(slot) = after.get_mut(*pos as usize) {
-                    *slot = *raw;
-                }
+                && let Some(slot) = after.get_mut(*pos as usize)
+            {
+                *slot = *raw;
+            }
         }
         let fn_left = named(cur).any(|i| after.get(i).is_some_and(|&r| is_fn(r)));
         if !fn_left {
@@ -204,9 +206,7 @@ pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
             out.push(Change::NotRestorable("macros other than macro 1 (this backup read them from the wrong places)".into()));
         }
         for bm in b.iter().filter(|m| usable(m.slot)) {
-            let same = c.iter().find(|m| m.slot == bm.slot).is_some_and(|cm| {
-                cm.steps == bm.steps && (bm.steps.is_empty() || cm.repeat == bm.repeat)
-            });
+            let same = c.iter().find(|m| m.slot == bm.slot).is_some_and(|cm| cm.steps == bm.steps && (bm.steps.is_empty() || cm.repeat == bm.repeat));
             if !same {
                 out.push(Change::Macro(bm.clone()));
             }
@@ -286,7 +286,14 @@ mod tests {
     fn per_key_rapid_trigger_is_restorable() {
         use crate::device::Triggers;
         let mut s = snap();
-        let t = Triggers { press: vec![0, 85, 85], lift: vec![0, 85, 85], rt_press: vec![0, 20, 25], rt_lift: vec![0, 20, 25], modes: vec![0, 0x80, 0x80], ..Default::default() };
+        let t = Triggers {
+            press: vec![0, 85, 85],
+            lift: vec![0, 85, 85],
+            rt_press: vec![0, 20, 25],
+            rt_lift: vec![0, 20, 25],
+            modes: vec![0, 0x80, 0x80],
+            ..Default::default()
+        };
         s.triggers = Some(t.clone());
         let mut b = s.clone();
         let mut bt = t;
@@ -311,10 +318,7 @@ mod tests {
         // Fn moves from Esc to Tab: Tab becomes Fn before Esc stops being Fn.
         let cur = with_base(&s, &[[0; 4], FN, TAB]);
         let b = with_base(&s, &[[0; 4], ESC, FN]);
-        assert_eq!(
-            plan(&cur, &b),
-            vec![Change::Key { pos: 2, layer: KeyLayer::Base, raw: FN }, Change::Key { pos: 1, layer: KeyLayer::Base, raw: ESC }]
-        );
+        assert_eq!(plan(&cur, &b), vec![Change::Key { pos: 2, layer: KeyLayer::Base, raw: FN }, Change::Key { pos: 1, layer: KeyLayer::Base, raw: ESC }]);
         // A backup without any Fn key: the Fn key is left alone.
         let b = with_base(&s, &[[0; 4], ESC, TAB]);
         let p = plan(&cur, &b);
@@ -334,9 +338,7 @@ mod tests {
         // Nothing could be read: every part is named, none is quietly skipped.
         assert_eq!(
             plan(&s, &b),
-            ["the actuation settings", "the key assignments", "the key colors", "the macros", "the Snap-Tap pairs"]
-                .map(Change::Unreadable)
-                .to_vec()
+            ["the actuation settings", "the key assignments", "the key colors", "the macros", "the Snap-Tap pairs"].map(Change::Unreadable).to_vec()
         );
         // Only the Fn layer is missing.
         let fn_key = |raw| crate::device::KeySlot { raw, action: String::new() };

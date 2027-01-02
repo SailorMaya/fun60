@@ -338,12 +338,7 @@ fn colors_row(ctx: Rc<Ctx>) -> adw::ComboRow {
         })
         .collect();
     let model = gtk::StringList::new(&labels.iter().map(|s| s.as_str()).collect::<Vec<_>>());
-    let row = adw::ComboRow::builder()
-        .title("Colors")
-        .subtitle(colors_subtitle(&now))
-        .model(&model)
-        .enable_search(choices.len() > 8)
-        .build();
+    let row = adw::ComboRow::builder().title("Colors").subtitle(colors_subtitle(&now)).model(&model).enable_search(choices.len() > 8).build();
     row.set_selected(choices.iter().position(|t| *t == now).unwrap_or(0) as u32);
     row.connect_selected_notify(move |r| {
         let Some(theme) = choices.get(r.selected() as usize).cloned() else { return };
@@ -376,11 +371,7 @@ pub fn group(ctx: Rc<Ctx>) -> adw::PreferencesGroup {
     let mut labels: Vec<String> = SIZES.iter().map(|p| format!("{p}%")).collect();
     labels.push("Custom".into());
     let model = gtk::StringList::new(&labels.iter().map(|s| s.as_str()).collect::<Vec<_>>());
-    let row = adw::ComboRow::builder()
-        .title("Interface size")
-        .subtitle("Makes text, buttons and rows in this app bigger or smaller")
-        .model(&model)
-        .build();
+    let row = adw::ComboRow::builder().title("Interface size").subtitle("Makes text, buttons and rows in this app bigger or smaller").model(&model).build();
     let custom = adw::SpinRow::builder()
         .title("Custom size")
         .subtitle(format!("Percent, {CUSTOM_MIN} to {CUSTOM_MAX}"))
@@ -437,7 +428,8 @@ mod tests {
 
     #[test]
     fn scales_pixel_sizes_only() {
-        let css = "row { min-height: 50px; padding: 0 12px; border: 1px solid #222px; margin: -6px; font-size: 10.5px; } .h2px { x: 2em; } a{b:url(\"x8px.svg\")}";
+        let css =
+            "row { min-height: 50px; padding: 0 12px; border: 1px solid #222px; margin: -6px; font-size: 10.5px; } .h2px { x: 2em; } a{b:url(\"x8px.svg\")}";
         let got = scale_px(css, 1.5);
         assert!(got.contains("min-height: 75px"), "{got}");
         assert!(got.contains("padding: 0 18px"), "{got}");

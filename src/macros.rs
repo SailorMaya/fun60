@@ -11,10 +11,32 @@ const RSHIFT: u8 = 0xE5;
 /// Linux evdev key code (GDK hardware keycode minus 8) to HID usage.
 pub fn evdev_to_hid(code: u32) -> Option<u8> {
     const LETTERS: [(u32, u8); 26] = [
-        (30, 0x04), (48, 0x05), (46, 0x06), (32, 0x07), (18, 0x08), (33, 0x09), (34, 0x0A), (35, 0x0B),
-        (23, 0x0C), (36, 0x0D), (37, 0x0E), (38, 0x0F), (50, 0x10), (49, 0x11), (24, 0x12), (25, 0x13),
-        (16, 0x14), (19, 0x15), (31, 0x16), (20, 0x17), (22, 0x18), (47, 0x19), (17, 0x1A), (45, 0x1B),
-        (21, 0x1C), (44, 0x1D),
+        (30, 0x04),
+        (48, 0x05),
+        (46, 0x06),
+        (32, 0x07),
+        (18, 0x08),
+        (33, 0x09),
+        (34, 0x0A),
+        (35, 0x0B),
+        (23, 0x0C),
+        (36, 0x0D),
+        (37, 0x0E),
+        (38, 0x0F),
+        (50, 0x10),
+        (49, 0x11),
+        (24, 0x12),
+        (25, 0x13),
+        (16, 0x14),
+        (19, 0x15),
+        (31, 0x16),
+        (20, 0x17),
+        (22, 0x18),
+        (47, 0x19),
+        (17, 0x1A),
+        (45, 0x1B),
+        (21, 0x1C),
+        (44, 0x1D),
     ];
     if let Some(&(_, h)) = LETTERS.iter().find(|(e, _)| *e == code) {
         return Some(h);
@@ -42,8 +64,8 @@ pub fn evdev_to_hid(code: u32) -> Option<u8> {
         54 => 0xE5,
         55 => 0x55,
         56 => 0xE2,
-        57 => 0x2C, // Space
-        58 => 0x39, // Caps Lock
+        57 => 0x2C,                          // Space
+        58 => 0x39,                          // Caps Lock
         59..=68 => 0x3A + (code - 59) as u8, // F1-F10
         69 => 0x53,
         70 => 0x47,
@@ -81,7 +103,7 @@ pub fn evdev_to_hid(code: u32) -> Option<u8> {
         119 => 0x48, // Pause
         125 => 0xE3,
         126 => 0xE7,
-        127 => 0x65, // Menu
+        127 => 0x65,                            // Menu
         183..=194 => 0x68 + (code - 183) as u8, // F13-F24
         _ => return None,
     })
@@ -183,11 +205,7 @@ pub fn from_recording(events: &[(u8, bool, u64)], keep_timing: bool, delay: u16)
         .iter()
         .enumerate()
         .map(|(i, &(code, down, t))| {
-            let pause = if keep_timing {
-                events.get(i + 1).map_or(delay as u64, |n| n.2.saturating_sub(t)).min(10_000) as u16
-            } else {
-                delay
-            };
+            let pause = if keep_timing { events.get(i + 1).map_or(delay as u64, |n| n.2.saturating_sub(t)).min(10_000) as u16 } else { delay };
             MacroStep { code, down, delay: pause }
         })
         .collect();
@@ -209,9 +227,7 @@ pub fn uses_modifiers(steps: &[MacroStep]) -> bool {
 /// plays a macro's modifiers on its boot interface and its other keys on the NKRO one.
 pub fn input_method_running() -> bool {
     let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-    dir.flatten().any(|e| {
-        std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| matches!(c.trim(), "fcitx5" | "ibus-daemon"))
-    })
+    dir.flatten().any(|e| std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| matches!(c.trim(), "fcitx5" | "ibus-daemon")))
 }
 
 /// Every key pressed is released again.
@@ -348,7 +364,19 @@ mod tests {
         let mut s = one_key_at_a_time(&rec);
         even_timing(&mut s, 500);
         let got: Vec<(u8, bool, u16)> = s.iter().map(|s| (s.code, s.down, s.delay)).collect();
-        assert_eq!(got, vec![(0x04, true, 20), (0x04, false, 500), (0x10, true, 20), (0x10, false, 500), (0xE1, true, 20), (0x05, true, 20), (0x05, false, 20), (0xE1, false, 500)]);
+        assert_eq!(
+            got,
+            vec![
+                (0x04, true, 20),
+                (0x04, false, 500),
+                (0x10, true, 20),
+                (0x10, false, 500),
+                (0xE1, true, 20),
+                (0x05, true, 20),
+                (0x05, false, 20),
+                (0xE1, false, 500)
+            ]
+        );
         assert!(balanced(&s));
     }
 
