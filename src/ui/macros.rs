@@ -129,6 +129,8 @@ impl Macros {
             .adjustment(&gtk::Adjustment::new(1.0, 1.0, 999.0, 1.0, 10.0, 0.0))
             .build();
         opts.add(&text);
+        super::widgets::compact_spin(&delay, 4);
+        super::widgets::compact_spin(&repeat, 3);
         opts.add(&delay);
         opts.add(&keep_timing);
         opts.add(&repeat);

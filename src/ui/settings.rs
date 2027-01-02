@@ -86,6 +86,7 @@ impl Settings {
             .subtitle("Waits a moment before Rapid Trigger reacts, against jitter")
             .model(&gtk::StringList::new(&["Off", "25 ms", "50 ms", "75 ms", "100 ms", "125 ms"]))
             .build();
+        super::widgets::compact_spin(&debounce, 3);
         typing.add(&debounce);
         typing.add(&os);
         typing.add(&wasd);

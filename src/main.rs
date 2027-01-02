@@ -4,6 +4,7 @@ mod calibrate;
 mod device;
 mod keyboard_view;
 mod layout;
+mod ledcolor;
 mod macros;
 mod restore;
 mod update;
@@ -50,17 +51,13 @@ fn move_missing(old: &std::path::Path, new: &std::path::Path) -> std::io::Result
 
 fn main() -> gtk::glib::ExitCode {
     move_old_folders();
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    // FNKY60_DEMO=<backup.json> (debug builds): a separate app that shows the backup
+    // instead of the keyboard, so it can run next to the real one.
+    let app_id = if cfg!(debug_assertions) && std::env::var_os("FNKY60_DEMO").is_some() { format!("{APP_ID}.Demo") } else { APP_ID.to_string() };
+    let app = adw::Application::builder().application_id(app_id).build();
     app.connect_startup(|_| {
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
-        let css = gtk::CssProvider::new();
-        css.load_from_string(include_str!("../data/style.css"));
-        gtk::style_context_add_provider_for_display(
-            &gtk::gdk::Display::default().expect("display"),
-            &css,
-            // Above the user's own gtk.css, so the app keeps its look under any theme.
-            gtk::STYLE_PROVIDER_PRIORITY_USER + 10,
-        );
+        ui::appearance::load_app_css();
     });
     app.connect_activate(|app| {
         if let Some(w) = app.active_window() {

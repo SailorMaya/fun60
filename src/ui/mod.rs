@@ -63,8 +63,20 @@ const PAGES: [(&str, &str, &str); 8] = [
 ];
 
 pub fn build(app: &adw::Application) {
-    appearance::apply(crate::update::Settings::load().ui_scale);
+    let mut scale = crate::update::Settings::load().ui_scale;
+    // FNKY60_SCALE=<percent> (debug builds): try a size without saving it.
+    #[cfg(debug_assertions)]
+    if let Some(p) = std::env::var("FNKY60_SCALE").ok().and_then(|v| v.parse().ok()) {
+        scale = p;
+    }
+    appearance::apply(scale);
     let (ev_tx, ev_rx) = async_channel::unbounded::<Event>();
+    #[cfg(debug_assertions)]
+    let tx = match std::env::var_os("FNKY60_DEMO") {
+        Some(path) => demo_device(path.into(), ev_tx),
+        None => crate::device::spawn(ev_tx),
+    };
+    #[cfg(not(debug_assertions))]
     let tx = crate::device::spawn(ev_tx);
 
     let toasts = adw::ToastOverlay::new();
@@ -114,19 +126,11 @@ pub fn build(app: &adw::Application) {
         row.set_child(Some(&b));
         list.append(&row);
     }
-    let device_label = gtk::Label::builder()
-        .label("Not connected")
-        .xalign(0.0)
-        .wrap(true)
-        .css_classes(["dim-label", "caption"])
-        .margin_start(18)
-        .margin_end(18)
-        .margin_bottom(18)
-        .build();
+    let device_card = widgets::DeviceCard::new();
     let side_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     list.set_vexpand(true);
     side_box.append(&list);
-    side_box.append(&device_label);
+    side_box.append(&device_card.widget);
     let side_tv = adw::ToolbarView::new();
     let side_hb = adw::HeaderBar::new();
     side_hb.set_title_widget(Some(&adw::WindowTitle::new("fnky60", "")));
@@ -225,7 +229,7 @@ pub fn build(app: &adw::Application) {
         });
     }
 
-    let ui = Rc::new(Ui { ctx, window: window.clone(), title: content_title.clone(), main, searching, device_label, list, overview, lighting, colors, actuation, snaptap, keymap, macros, settings });
+    let ui = Rc::new(Ui { ctx, window: window.clone(), title: content_title.clone(), main, searching, device_card, list, overview, lighting, colors, actuation, snaptap, keymap, macros, settings });
     glib::spawn_future_local(async move {
         while let Ok(ev) = ev_rx.recv().await {
             ui.handle(ev);
@@ -242,7 +246,7 @@ struct Ui {
     title: adw::WindowTitle,
     main: gtk::Stack,
     searching: adw::StatusPage,
-    device_label: gtk::Label,
+    device_card: widgets::DeviceCard,
     list: gtk::ListBox,
     overview: overview::Overview,
     lighting: lighting::Lighting,
@@ -276,7 +280,7 @@ impl Ui {
                 self.searching.set_description(Some(&format!(
                     "{reason}\n\nConnect it with the USB cable or its 2.4 GHz receiver. This page updates by itself."
                 )));
-                self.device_label.set_label("Not connected");
+                self.device_card.disconnected();
                 self.list.set_sensitive(false);
                 self.actuation.stop_live();
                 self.macros.reset();
@@ -297,7 +301,7 @@ impl Ui {
                     self.macros.ensure_loaded();
                 }
                 self.ctx.syncing.set(false);
-                self.device_label.set_label(&format!("{}\n{}, firmware {}", s.model, s.connection, s.firmware_label()));
+                self.device_card.connected(&s.model, &s.connection, &s.firmware_label());
                 *self.ctx.snap.borrow_mut() = Some(*s);
                 self.list.set_sensitive(true);
                 self.main.set_visible_child_name("pages");
@@ -578,6 +582,41 @@ impl Ui {
         });
         dialog.present(Some(&self.window));
     }
+}
+
+/// FNKY60_DEMO: a stand-in for the device thread that shows a backup file and
+/// never opens the keyboard. Lighting changes are kept, other writes are ignored.
+#[cfg(debug_assertions)]
+fn demo_device(path: std::path::PathBuf, events: async_channel::Sender<Event>) -> Sender<Cmd> {
+    let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
+    std::thread::spawn(move || {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let Ok(mut snap) = serde_json::from_str::<Snapshot>(&text) else {
+            let _ = events.send_blocking(Event::Searching(format!("Demo: couldn't read {}", path.display())));
+            return;
+        };
+        let _ = events.send_blocking(Event::Snapshot(Box::new(snap.clone())));
+        while let Ok(cmd) = rx.recv() {
+            let ev = match cmd {
+                Cmd::LoadColors(slot) => snap.colors.as_ref().and_then(|c| c.get(slot as usize)).map(|d| Event::Colors { slot, data: d.clone() }),
+                Cmd::LoadMacros => Some(Event::Macros(snap.macros.clone().unwrap_or_default())),
+                Cmd::Ping => Some(Event::Idle),
+                Cmd::SetLed(l) => {
+                    eprintln!("demo: lighting {l:?}");
+                    snap.led = Some(l);
+                    Some(Event::Snapshot(Box::new(snap.clone())))
+                }
+                other => {
+                    eprintln!("demo: not writing {other:?}");
+                    None
+                }
+            };
+            if let Some(ev) = ev {
+                let _ = events.send_blocking(ev);
+            }
+        }
+    });
+    tx
 }
 
 /// Another copy of the driver (TUI or `serve`) talking to the same keyboard.

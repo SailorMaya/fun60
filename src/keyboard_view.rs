@@ -10,12 +10,43 @@ use gtk::{cairo, pango};
 
 use crate::layout::{self, PlacedKey, ROW_UNITS};
 
-const GAP: f64 = 6.0;
-const ROW_H: f64 = 52.0;
+/// Space between keys.
+const GAP: f64 = 5.0;
+/// Largest key unit (1u plus its gap) at interface size 1, so a wide window
+/// doesn't draw huge keys.
+const MAX_UNIT: f64 = 58.0;
+/// Case around the keys: its edge to the outermost keys.
+const CASE_PAD: f64 = 10.0;
+/// Narrowest width the view asks for.
+const MIN_WIDTH: f64 = 640.0;
 
-/// Row height at the chosen interface size.
-fn row_h() -> f64 {
-    ROW_H * crate::ui::appearance::factor()
+/// Where the keyboard is drawn in a view `w` wide: 1u keys are square, so the
+/// whole board keeps the keyboard's shape at any width.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// One key unit, gap included.
+    u: f64,
+    /// Top-left corner of the case.
+    x: f64,
+    y: f64,
+}
+
+impl Frame {
+    fn new(w: f64) -> Self {
+        let max = MAX_UNIT * crate::ui::appearance::factor();
+        let u = ((w - 2.0 * CASE_PAD + GAP) / ROW_UNITS).clamp(1.0, max);
+        Frame { u, x: ((w - Self::case_w(u)) / 2.0).max(0.0).floor(), y: 0.0 }
+    }
+    fn case_w(u: f64) -> f64 {
+        ROW_UNITS * u - GAP + 2.0 * CASE_PAD
+    }
+    fn case_h(u: f64) -> f64 {
+        layout::ROWS.len() as f64 * u - GAP + 2.0 * CASE_PAD
+    }
+    /// Height the view needs at width `w`.
+    fn height_for(w: f64) -> i32 {
+        Self::case_h(Self::new(w).u).ceil() as i32
+    }
 }
 const PINK: (f64, f64, f64) = (0.933, 0.757, 0.922);
 
@@ -44,18 +75,31 @@ pub struct KeyboardView {
 impl KeyboardView {
     pub fn new(multi: bool) -> Self {
         let area = gtk::DrawingArea::new();
-        area.set_content_height((row_h() * 5.0 + GAP * 4.0) as i32);
+        area.set_content_height(Frame::height_for(MIN_WIDTH));
+        // The height follows the width, so the keys keep their shape.
+        area.connect_resize(|a, w, _| {
+            let h = Frame::height_for(w as f64);
+            if a.content_height() != h {
+                // A size change asked for during layout is dropped: ask once it's done.
+                let a = a.downgrade();
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(a) = a.upgrade() {
+                        a.set_content_height(h);
+                    }
+                });
+            }
+        });
         // Follow the interface size (Settings → App).
         if let Some(s) = gtk::Settings::default() {
             let a = area.downgrade();
             s.connect_gtk_xft_dpi_notify(move |_| {
                 if let Some(a) = a.upgrade() {
-                    a.set_content_height((row_h() * 5.0 + GAP * 4.0) as i32);
+                    a.set_content_height(Frame::height_for(a.width().max(MIN_WIDTH as i32) as f64));
                     a.queue_draw();
                 }
             });
         }
-        area.set_content_width(640);
+        area.set_content_width(MIN_WIDTH as i32);
         area.set_hexpand(true);
         area.set_cursor_from_name(Some("pointer"));
         area.set_has_tooltip(true);
@@ -217,16 +261,24 @@ impl KeyboardView {
     }
 }
 
-fn geometry(w: f64, k: &PlacedKey) -> (f64, f64, f64, f64) {
-    let u = w / ROW_UNITS;
-    let x = k.x * u + GAP / 2.0;
-    let y = k.row as f64 * (row_h() + GAP);
-    (x, y, k.def.width * u - GAP, row_h())
+fn geometry(f: Frame, k: &PlacedKey) -> (f64, f64, f64, f64) {
+    let x = f.x + CASE_PAD + k.x * f.u;
+    let y = f.y + CASE_PAD + k.row as f64 * f.u;
+    (x, y, k.def.width * f.u - GAP, f.u - GAP)
+}
+
+/// A shorter label for keys whose name doesn't fit on the key.
+fn short_label(label: &str) -> Option<&'static str> {
+    match label {
+        "Backspace" => Some("Bksp"),
+        _ => None,
+    }
 }
 
 fn hit(st: &State, w: f64, x: f64, y: f64) -> Option<usize> {
+    let f = Frame::new(w);
     st.keys.iter().position(|k| {
-        let (kx, ky, kw, kh) = geometry(w, k);
+        let (kx, ky, kw, kh) = geometry(f, k);
         x >= kx && x <= kx + kw && y >= ky && y <= ky + kh
     })
 }
@@ -243,16 +295,30 @@ fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 
 fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
     let f = crate::ui::appearance::factor();
-    let font = pango::FontDescription::from_string(&format!("Sans Bold {:.1}", 9.5 * f));
-    let small = pango::FontDescription::from_string(&format!("Sans Bold {:.1}", 7.5 * f));
+    let frame = Frame::new(w);
+    // Smaller keys get smaller text, so labels still fit.
+    let scale = (frame.u / (MAX_UNIT * f)).clamp(0.75, 1.0);
+    let font = pango::FontDescription::from_string(&format!("Sans Bold {:.1}", 9.5 * f * scale));
+    let small = pango::FontDescription::from_string(&format!("Sans Bold {:.1}", 7.5 * f * scale));
+    let radius = (frame.u * 0.13).clamp(4.0, 8.0);
+
+    // The keyboard's case, with a lighter edge.
+    let (cw, ch) = (Frame::case_w(frame.u), Frame::case_h(frame.u));
+    rounded(cr, frame.x + 0.5, frame.y + 0.5, cw - 1.0, ch - 1.0, radius + CASE_PAD * 0.8);
+    cr.set_source_rgb(0.055, 0.055, 0.055);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgb(0.24, 0.24, 0.24);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
     for (i, k) in st.keys.iter().enumerate() {
-        let (x, y, kw, kh) = geometry(w, k);
+        let (x, y, kw, kh) = geometry(frame, k);
         let configurable = k.pos.is_some();
         let bg = st.colors[i].unwrap_or(if configurable { (0.15, 0.15, 0.15) } else { (0.10, 0.10, 0.10) });
         let lum = 0.2126 * bg.0 + 0.7152 * bg.1 + 0.0722 * bg.2;
         let fg = if lum > 0.5 { (0.07, 0.07, 0.07) } else if configurable { (0.93, 0.93, 0.93) } else { (0.56, 0.56, 0.56) };
 
-        rounded(cr, x, y, kw, kh, 8.0);
+        rounded(cr, x, y, kw, kh, radius);
         cr.set_source_rgb(bg.0, bg.1, bg.2);
         let _ = cr.fill_preserve();
         cr.set_source_rgb(0.2, 0.2, 0.2);
@@ -263,7 +329,7 @@ fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
         let fill = st.fills[i];
         if fill > 0.0 {
             cr.save().ok();
-            rounded(cr, x, y, kw, kh, 8.0);
+            rounded(cr, x, y, kw, kh, radius);
             cr.clip();
             cr.rectangle(x, y + kh * (1.0 - fill), kw, kh * fill);
             cr.set_source_rgba(PINK.0, PINK.1, PINK.2, 0.45);
@@ -285,11 +351,11 @@ fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
 
         if st.selected.contains(&i) {
             // Dark under pink, so the outline also shows on pink keys.
-            rounded(cr, x + 2.5, y + 2.5, kw - 5.0, kh - 5.0, 6.0);
+            rounded(cr, x + 2.5, y + 2.5, kw - 5.0, kh - 5.0, (radius - 2.0).max(2.0));
             cr.set_source_rgb(0.07, 0.07, 0.07);
             cr.set_line_width(2.0);
             let _ = cr.stroke();
-            rounded(cr, x + 1.0, y + 1.0, kw - 2.0, kh - 2.0, 7.0);
+            rounded(cr, x + 1.0, y + 1.0, kw - 2.0, kh - 2.0, (radius - 1.0).max(2.0));
             cr.set_source_rgb(PINK.0, PINK.1, PINK.2);
             cr.set_line_width(2.5);
             let _ = cr.stroke();
@@ -301,9 +367,12 @@ fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
         layout.set_width(((kw - 4.0) * pango::SCALE as f64) as i32);
         layout.set_ellipsize(pango::EllipsizeMode::End);
         layout.set_alignment(pango::Alignment::Center);
+        if let (true, Some(short)) = (layout.is_ellipsized(), short_label(k.def.label)) {
+            layout.set_text(short);
+        }
         let (_, lh) = layout.pixel_size();
         let sub = st.subs[i].as_ref();
-        let total = lh as f64 + if sub.is_some() { 13.0 } else { 0.0 };
+        let total = lh as f64 + if sub.is_some() { 13.0 * scale } else { 0.0 };
         let ty = y + (kh - total) / 2.0;
         cr.set_source_rgb(fg.0, fg.1, fg.2);
         cr.move_to(x + 2.0, ty);
@@ -323,3 +392,76 @@ fn draw(st: &State, cr: &cairo::Context, w: f64, _h: f64) {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all_names() -> Vec<String> {
+        layout::ROWS.iter().flat_map(|r| r.iter().map(|k| k.name.to_string())).collect()
+    }
+
+    /// The board keeps its shape: 1u keys are square at any width, and it fits the view.
+    #[test]
+    fn keys_are_square_and_fit() {
+        for w in [640.0, 900.0, 1400.0, 3000.0] {
+            let f = Frame::new(w);
+            let keys = layout::place(&all_names());
+            for k in &keys {
+                let (x, y, kw, kh) = geometry(f, k);
+                assert!(x >= 0.0 && x + kw <= w, "{} fits in {w}", k.def.label);
+                assert!(y + kh <= Frame::height_for(w) as f64);
+                if k.def.width == 1.0 {
+                    assert!((kw - kh).abs() < 1e-9, "{} is square at {w}", k.def.label);
+                }
+            }
+            // Every row ends at the same place.
+            let ends: Vec<f64> = (0..5)
+                .map(|r| keys.iter().filter(|k| k.row == r).map(|k| { let g = geometry(f, k); g.0 + g.2 }).fold(0.0, f64::max))
+                .collect();
+            assert!(ends.iter().all(|e| (e - ends[0]).abs() < 1e-9), "{ends:?}");
+        }
+    }
+
+    /// FNKY60_RENDER_DIR=<dir> cargo test render: raw images of the board at a few widths.
+    #[test]
+    fn render() {
+        let Some(dir) = std::env::var_os("FNKY60_RENDER_DIR") else { return };
+        let names = all_names();
+        for (w, lit) in [(640, true), (900, true), (1400, false)] {
+            let mut st = State { multi: true, selectable: true, ..Default::default() };
+            st.keys = layout::place(&names);
+            let n = st.keys.len();
+            st.colors = vec![None; n];
+            st.subs = vec![None; n];
+            st.fills = vec![0.0; n];
+            st.markers = vec![None; n];
+            st.tooltips = vec![None; n];
+            for (i, k) in st.keys.iter().enumerate() {
+                if lit {
+                    let h = (k.x + k.def.width / 2.0) / ROW_UNITS;
+                    let c = |o: f64| 0.6 + 0.4 * ((h + o) * std::f64::consts::TAU).cos().abs();
+                    st.colors[i] = Some((c(0.0), c(0.33), c(0.66)));
+                } else {
+                    st.subs[i] = Some(("1.20".into(), k.def.label == "W"));
+                    if ["W", "A", "S", "D"].contains(&k.def.label) {
+                        st.selected.insert(i);
+                        st.markers[i] = Some(0.35);
+                        st.fills[i] = 0.6;
+                    }
+                }
+            }
+            let h = Frame::height_for(w as f64) + 40;
+            let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+            let cr = cairo::Context::new(&surf).unwrap();
+            cr.set_source_rgb(0.118, 0.118, 0.118);
+            cr.paint().unwrap();
+            draw(&st, &cr, w as f64, h as f64);
+            drop(cr);
+            // Raw BGRA rows (cairo here has no PNG support): keyboard-<w>x<h>-<stride>.bgra
+            let stride = surf.stride();
+            let path = std::path::Path::new(&dir).join(format!("keyboard-{w}x{h}-{stride}.bgra"));
+            std::fs::write(path, &*surf.data().unwrap()).unwrap();
+        }
+    }
+}

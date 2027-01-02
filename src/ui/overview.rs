@@ -157,7 +157,9 @@ impl Overview {
         let mut list = if s.polling_rates.is_empty() { DEFAULT_RATES.to_vec() } else { s.polling_rates.clone() };
         list.sort_unstable();
         if *self.rate_list.borrow() != list {
-            let items: Vec<_> = list.iter().map(|hz| (hz.to_string(), format!("{hz} Hz"))).collect();
+            // "1 kHz" rather than "1000 Hz": seven rates have to fit on one row.
+            let label = |hz: u16| if hz >= 1000 && hz.is_multiple_of(1000) { format!("{} kHz", hz / 1000) } else { format!("{hz} Hz") };
+            let items: Vec<_> = list.iter().map(|&hz| (hz.to_string(), label(hz))).collect();
             fill_toggle_group(&self.rates, &items);
             *self.rate_list.borrow_mut() = list;
         }

@@ -8,6 +8,7 @@ use adw::prelude::*;
 use super::Ctx;
 use super::widgets::{keyboard_card, toggle_group};
 use crate::device::{COLOR_SLOTS, Cmd, Led, MODE_OWN_COLORS, Snapshot};
+use crate::ledcolor;
 use crate::keyboard_view::KeyboardView;
 
 /// Quick colors next to the color picker.
@@ -31,6 +32,8 @@ pub struct Colors {
     data: Rc<RefCell<Option<Vec<u8>>>>,
     /// As last read from the keyboard.
     stored: Rc<RefCell<Option<Vec<u8>>>>,
+    /// The same, as the keyboard holds it (LED colors).
+    stored_led: Rc<RefCell<Option<Vec<u8>>>>,
     picker: gtk::ColorDialogButton,
     paint: gtk::Button,
     show: gtk::Button,
@@ -121,6 +124,7 @@ impl Colors {
             slot: Rc::new(Cell::new(0)),
             data: Rc::default(),
             stored: Rc::default(),
+            stored_led: Rc::default(),
             picker,
             paint,
             show,
@@ -174,6 +178,22 @@ impl Colors {
             if let Some(data) = m.data.borrow().clone() {
                 m.status.set_label("Saving…");
                 m.save.set_sensitive(false);
+                // The page works in screen colors; the keyboard gets LED values.
+                // Keys left as they were keep the keyboard's exact values.
+                let was = m.stored.borrow().clone().unwrap_or_default();
+                let raw = m.stored_led.borrow().clone().unwrap_or_default();
+                let data = data
+                    .chunks(3)
+                    .enumerate()
+                    .flat_map(|(i, p)| {
+                        let r = i * 3..i * 3 + 3;
+                        match (p, was.get(r.clone()), raw.get(r)) {
+                            (p, Some(w), Some(l)) if p == w => l.to_vec(),
+                            ([r, g, b], ..) => ledcolor::led_for([*r, *g, *b]).to_vec(),
+                            (rest, ..) => rest.to_vec(),
+                        }
+                    })
+                    .collect();
                 m.ctx.send_always(Cmd::SaveColors { slot: m.slot.get(), data });
             }
         });
@@ -243,6 +263,7 @@ impl Colors {
         self.set_slot_buttons(slot);
         *self.data.borrow_mut() = None;
         *self.stored.borrow_mut() = None;
+        *self.stored_led.borrow_mut() = None;
         self.refresh_view();
         self.load(slot);
     }
@@ -261,6 +282,8 @@ impl Colors {
     fn paint_selected(&self) {
         let c = self.picker.rgba();
         let rgb = [c.red(), c.green(), c.blue()].map(|v| (v * 255.0).round() as u8);
+        // Remembered now, so the slot shows this color once it's saved and read back.
+        ledcolor::led_for(rgb);
         {
             let mut d = self.data.borrow_mut();
             let Some(d) = d.as_mut() else { return };
@@ -283,6 +306,11 @@ impl Colors {
         // An empty slot reads as all 0xFF; show it as all dark rather than all white.
         if data.iter().all(|&b| b == 0xFF) {
             data.fill(0);
+        }
+        *self.stored_led.borrow_mut() = Some(data.clone());
+        // The keyboard has LED colors: show the screen colors they were made from.
+        for px in data.as_chunks_mut::<3>().0 {
+            *px = ledcolor::screen_for(*px);
         }
         let keep_edits = self.dirty();
         *self.stored.borrow_mut() = Some(data.clone());
@@ -333,6 +361,7 @@ impl Colors {
     pub fn reset(&self) {
         *self.data.borrow_mut() = None;
         *self.stored.borrow_mut() = None;
+        *self.stored_led.borrow_mut() = None;
         self.started.set(false);
         self.loading.set(false);
         self.view.clear_selection();

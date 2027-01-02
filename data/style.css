@@ -62,3 +62,62 @@ button.action-chip.suggested-action {
 button.destructive-action { background: #5c2330; color: #ffd6dc; }
 button.destructive-action:hover { background: #6e2a3a; }
 button.destructive-action:disabled { background: alpha(#5c2330, 0.4); color: alpha(#ffd6dc, 0.5); }
+
+/* The sidebar is one surface; the keyboard sits in a small card at its foot. */
+.navigation-sidebar { background: none; }
+.device-card {
+  margin: 10px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: #1e1e1e;
+  border: 1px solid #2a2a2a;
+}
+.device-card .device-icon {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 999px;
+  background: #EEC1EB;
+  color: #121212;
+}
+.device-card.off .device-icon { background: #2a2a2a; color: #8f8f8f; }
+.device-card .device-dot {
+  min-width: 10px;
+  min-height: 10px;
+  border-radius: 999px;
+  background: #5a5a5a;
+  border: 2px solid #1e1e1e;
+}
+.device-card .device-dot.on { background: #8be0a4; }
+.device-card .device-name { font-weight: 700; color: #eeeeee; }
+
+/* Number boxes in rows: a small pill with round − and + buttons. */
+row.spin spinbutton {
+  min-height: 0;
+  padding: 3px;
+  border: none;
+  border-radius: 999px;
+  box-shadow: none;
+  background: #262626;
+  border-spacing: 2px;
+}
+row.spin spinbutton > text {
+  min-width: 0;
+  padding: 0 4px 0 8px;
+  background: none;
+  font-weight: 700;
+  font-feature-settings: "tnum";
+}
+row.spin spinbutton > button,
+row.spin spinbutton > button.image-button {
+  min-width: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: #333333;
+  box-shadow: none;
+}
+row.spin spinbutton > button:hover { background: alpha(#EEC1EB, 0.35); }
+row.spin spinbutton > button:active { background: #EEC1EB; color: #121212; }
+row.spin spinbutton > button:disabled { background: #2a2a2a; }
