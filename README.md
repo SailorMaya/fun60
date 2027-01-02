@@ -33,7 +33,7 @@ Until version 0.4.0 the app was called **fun60**. Installing fnky60 removes the 
 
 - **Every write is read back** from the keyboard, and the app tells you when a value didn't stick. After a key change the whole key table is compared, so a change to any other key shows up too.
 - **The Fn key can't be lost:** at least one key always stays Fn. A change that would leave none is refused, so the Fn layer (profiles, Bluetooth, lighting keys) stays reachable. Restore keeps that rule too.
-- **Backups:** once a day, or with "Back up now", to `~/.local/share/fnky60/backups/`. They include the key tables, the 5 color slots and the 8 macros. Restore compares a backup with the keyboard, lists every difference and writes only those. A factory reset makes a backup first.
+- **Backups:** once a day for each profile you use, or with "Back up now", to `~/.local/share/fnky60/backups/`. They include the key tables, the 5 color slots and the 8 macros. If the automatic backup can't read a part, the app says which, the file lists it under `missing`, and the backup is tried again a few minutes later; "Back up now" fails instead. Restore compares a backup with the keyboard, lists every difference and writes only those. A factory reset makes a backup first.
 - **Calibration:** Settings → Calibrate… walks you through pressing every key all the way down. The keys don't type while it runs.
 - **Updates:** at start the app checks this repository's latest release and shows a banner when there's a newer one. "Update now" runs `git pull --ff-only` and `./install.sh` in the folder the app was built from; restart the app afterwards. You can switch the check off on the Settings page.
 

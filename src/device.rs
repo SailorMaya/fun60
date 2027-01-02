@@ -34,6 +34,10 @@ const UPLOAD_SETTLE: Duration = Duration::from_millis(300);
 const PING_EVERY: Duration = Duration::from_secs(3);
 /// How often to retry while no keyboard is connected.
 const RETRY_EVERY: Duration = Duration::from_secs(2);
+/// After an automatic backup failed or missed parts, the next try.
+const AUTO_BACKUP_RETRY: Duration = Duration::from_secs(5 * 60);
+/// Automatic backup tries per keyboard, profile and day while the app runs.
+const AUTO_BACKUP_TRIES: u8 = 3;
 
 #[derive(Debug, Clone)]
 pub enum Cmd {
@@ -395,6 +399,10 @@ pub struct Snapshot {
     /// See MACRO_FORMAT.
     #[serde(default)]
     pub macro_format: u8,
+    /// In a backup file: the parts it doesn't have in full (see missing_parts), so
+    /// restoring it can't put them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
 }
 
 impl Snapshot {
@@ -488,7 +496,8 @@ struct Worker {
     snap: Option<Snapshot>,
     rates: Vec<u16>,
     depth: bool,
-    backed_up: bool,
+    /// Automatic backups of this run, per keyboard, profile and day.
+    auto: std::collections::HashMap<AutoKey, AutoState>,
     cal: Option<Calibrating>,
     /// The keyboard's input devices while key travel is shown.
     keys: Option<crate::calibrate::KeyDevices>,
@@ -563,7 +572,18 @@ fn search_failed(e: &monsgeek_transport::TransportError) -> String {
 
 impl Worker {
     fn new(events: async_channel::Sender<Event>) -> Self {
-        Self { events, kb: None, snap: None, rates: Vec::new(), depth: false, backed_up: false, cal: None, keys: None, depth_log: None, precision: 0.0 }
+        Self {
+            events,
+            kb: None,
+            snap: None,
+            rates: Vec::new(),
+            depth: false,
+            auto: Default::default(),
+            cal: None,
+            keys: None,
+            depth_log: None,
+            precision: 0.0,
+        }
     }
 
     fn cal_send(&mut self, st: crate::calibrate::CalState) {
@@ -728,9 +748,8 @@ impl Worker {
                         last_reason = None;
                         if let Err(e) = self.refresh() {
                             self.drop_keyboard(format!("{e:#}"));
-                        } else if !self.backed_up {
-                            self.backed_up = true;
-                            self.backup(true);
+                        } else {
+                            self.auto_backup();
                         }
                     }
                     Err(e) => {
@@ -799,6 +818,10 @@ impl Worker {
                     } else if last_ping.elapsed() >= PING_EVERY {
                         last_ping = Instant::now();
                         self.ping();
+                        // A profile switched to, a retry that is due, or a new day.
+                        if !self.depth {
+                            self.auto_backup();
+                        }
                     }
                 }
             }
@@ -980,6 +1003,7 @@ impl Worker {
             colors: None,
             macros: None,
             macro_format: MACRO_FORMAT,
+            missing: Vec::new(),
         })
     }
 
@@ -1207,7 +1231,7 @@ impl Worker {
                 Ok(())
             }
             Cmd::Backup => {
-                self.backup(false);
+                self.backup();
                 Ok(())
             }
             Cmd::SetKey { pos, layer, action } => self.set_key(pos, layer, &action),
@@ -1881,12 +1905,52 @@ impl Worker {
         (0..COLOR_SLOTS).map(|s| Ok(kb.download_userpic(s)?)).collect()
     }
 
-    fn backup(&mut self, automatic: bool) {
-        let result = self.backup_file(automatic);
-        match result {
-            Ok(p) => self.send(Event::BackupSaved(p)),
-            Err(e) if automatic && e.to_string().contains("already backed up") => {}
+    /// "Back up now": the whole profile, or an error.
+    fn backup(&mut self) {
+        match self.backup_file(false) {
+            Ok((p, _)) => self.send(Event::BackupSaved(p)),
             Err(e) => self.send(Event::Error(format!("Backup failed: {e:#}"))),
+        }
+    }
+
+    /// The automatic backup, once a day for each keyboard and profile: when there
+    /// is no complete one from today yet. One that fails or misses parts is tried
+    /// again later (AUTO_BACKUP_RETRY, AUTO_BACKUP_TRIES times).
+    fn auto_backup(&mut self) {
+        let Some(s) = &self.snap else { return };
+        let Ok(today) = gtk::glib::DateTime::now_local().and_then(|d| d.format("%Y-%m-%d")).map(|d| d.to_string()) else { return };
+        let key = AutoKey { day: today.clone(), vid: s.vid, pid: s.pid, device_id: s.device_id, profile: s.profile };
+        let st = self.auto.entry(key.clone()).or_default();
+        if st.done || st.tries >= AUTO_BACKUP_TRIES || st.next.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        // The first time: maybe an earlier run already made today's backup.
+        if st.tries == 0 && has_complete_backup(&backup_dir(), &today, s) {
+            st.done = true;
+            return;
+        }
+        st.tries += 1;
+        let last = st.tries >= AUTO_BACKUP_TRIES;
+        let result = self.backup_file(true);
+        let st = self.auto.entry(key).or_default();
+        let again = if last { "It won't be tried again until fnky60 is started again." } else { "It will be tried again in a few minutes." };
+        match result {
+            Ok((path, missing)) if missing.is_empty() => {
+                st.done = true;
+                self.send(Event::BackupSaved(path));
+            }
+            Ok((path, missing)) => {
+                st.next = Some(Instant::now() + AUTO_BACKUP_RETRY);
+                self.send(Event::BackupSaved(path));
+                self.send(Event::Error(format!(
+                    "The automatic backup doesn't have {}: they couldn't be read. {again}",
+                    missing.join(", ")
+                )));
+            }
+            Err(e) => {
+                st.next = Some(Instant::now() + AUTO_BACKUP_RETRY);
+                self.send(Event::Error(format!("Automatic backup failed: {e:#}. {again}")));
+            }
         }
     }
 
@@ -1934,27 +1998,20 @@ impl Worker {
         snaps
             .iter()
             .map(|s| {
-                let path = dir.join(format!("{stamp}_profile{}.json", s.profile + 1));
+                let path = unused_path(&dir, &format!("{stamp}_profile{}", s.profile + 1));
                 std::fs::write(&path, serde_json::to_string_pretty(s)?)?;
                 Ok(path)
             })
             .collect()
     }
 
-    /// Write a backup file. Automatic backups happen once a day at most and may leave
-    /// out the color slots and macros if they can't be read; manual ones (and the one
-    /// before a factory reset) fail instead.
-    fn backup_file(&mut self, automatic: bool) -> Result<PathBuf> {
+    /// Write a backup file of the active profile, and say which parts it misses.
+    /// An automatic backup may miss parts that couldn't be read (the file says
+    /// which, in `missing`); a manual one fails instead.
+    fn backup_file(&mut self, automatic: bool) -> Result<(PathBuf, Vec<String>)> {
         let dir = backup_dir();
         std::fs::create_dir_all(&dir)?;
         let now = gtk::glib::DateTime::now_local()?;
-        if automatic {
-            let today = now.format("%Y-%m-%d")?.to_string();
-            let exists = std::fs::read_dir(&dir)?.flatten().any(|e| e.file_name().to_string_lossy().starts_with(&today));
-            if exists {
-                return Err(anyhow!("already backed up today"));
-            }
-        }
         let mut snap = match (&self.snap, automatic) {
             (Some(s), true) => s.clone(),
             _ => self.read_snapshot()?,
@@ -1962,16 +2019,66 @@ impl Worker {
         if automatic {
             snap.colors = self.read_colors().ok();
             snap.macros = self.read_macros().ok();
-            snap.macro_format = MACRO_FORMAT;
         } else {
             snap.colors = Some(self.read_colors().context("reading the color slots")?);
             snap.macros = Some(self.read_macros().context("reading the macros")?);
-            snap.macro_format = MACRO_FORMAT;
         }
-        let path = dir.join(format!("{}.json", now.format("%Y-%m-%d_%H%M%S")?));
+        snap.macro_format = MACRO_FORMAT;
+        snap.missing = missing_parts(&snap, true).into_iter().map(String::from).collect();
+        if !automatic && !snap.missing.is_empty() {
+            return Err(anyhow!("couldn't read {}", snap.missing.join(", ")));
+        }
+        let stem = format!("{}_profile{}", now.format("%Y-%m-%d_%H%M%S")?, snap.profile + 1);
+        let path = unused_path(&dir, &stem);
         std::fs::write(&path, serde_json::to_string_pretty(&snap)?)?;
-        Ok(path)
+        Ok((path, snap.missing))
     }
+}
+
+/// Which automatic backup: one per keyboard, profile and day.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct AutoKey {
+    day: String,
+    vid: u16,
+    pid: u16,
+    device_id: Option<u32>,
+    profile: u8,
+}
+
+#[derive(Debug, Default)]
+struct AutoState {
+    /// A complete backup exists.
+    done: bool,
+    tries: u8,
+    /// Not before this time (after a failed or incomplete try).
+    next: Option<Instant>,
+}
+
+/// Whether `dir` has a backup from `day` (YYYY-MM-DD) of `s`'s keyboard and profile
+/// that misses nothing.
+fn has_complete_backup(dir: &std::path::Path, day: &str, s: &Snapshot) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.flatten().any(|e| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        name.starts_with(day)
+            && name.ends_with(".json")
+            && std::fs::read_to_string(e.path())
+                .ok()
+                .and_then(|t| serde_json::from_str::<Snapshot>(&t).ok())
+                .is_some_and(|b| crate::restore::same_keyboard(s, &b) && b.profile == s.profile && missing_parts(&b, true).is_empty())
+    })
+}
+
+/// `dir/stem.json`, or `dir/stem-2.json` (and so on) if that is taken.
+fn unused_path(dir: &std::path::Path, stem: &str) -> PathBuf {
+    let mut path = dir.join(format!("{stem}.json"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem}-{n}.json"));
+        n += 1;
+    }
+    path
 }
 
 /// Parts of a profile a snapshot doesn't have in full: their reads failed, or gave
@@ -2088,6 +2195,25 @@ mod tests {
             macros: Some(MACRO_SLOTS.iter().map(|&slot| Macro { slot, ..Default::default() }).collect()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn todays_backup_counts_per_keyboard_and_profile() {
+        let dir = std::env::temp_dir().join(format!("fnky60-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = full_snapshot();
+        let write = |name: &str, b: &Snapshot| std::fs::write(dir.join(name), serde_json::to_string(b).unwrap()).unwrap();
+        assert!(!has_complete_backup(&dir, "2027-01-02", &s));
+        // Another profile's, or an incomplete one, isn't this profile's backup.
+        write("2027-01-02_100000_profile2.json", &Snapshot { profile: 1, ..s.clone() });
+        write("2027-01-02_100001_profile1.json", &Snapshot { colors: None, ..s.clone() });
+        write("2027-01-01_100000_profile1.json", &s);
+        assert!(!has_complete_backup(&dir, "2027-01-02", &s));
+        write("2027-01-02_100002_profile1.json", &s);
+        assert!(has_complete_backup(&dir, "2027-01-02", &s));
+        // Two backups in the same second get different files.
+        assert_eq!(unused_path(&dir, "2027-01-02_100002_profile1"), dir.join("2027-01-02_100002_profile1-2.json"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
