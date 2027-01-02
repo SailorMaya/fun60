@@ -1869,13 +1869,14 @@ impl Worker {
                 if s.profile != p {
                     return Err(anyhow!("the keyboard didn't switch to profile {}", p + 1));
                 }
-                let missing = unread_parts(&s);
-                if !missing.is_empty() {
-                    return Err(anyhow!("couldn't read {} of profile {}", missing.join(", "), p + 1));
-                }
                 s.colors = Some(colors.clone());
                 s.macros = Some(macros.clone());
                 s.macro_format = MACRO_FORMAT;
+                // The reset wipes what this backup doesn't have: it has to have everything.
+                let missing = missing_parts(&s, true);
+                if !missing.is_empty() {
+                    return Err(anyhow!("couldn't read {} of profile {}", missing.join(", "), p + 1));
+                }
                 snaps.push(s);
             }
             Ok(())
@@ -1931,23 +1932,45 @@ impl Worker {
     }
 }
 
-/// Parts of a profile a snapshot couldn't read (their reads failed).
-fn unread_parts(s: &Snapshot) -> Vec<&'static str> {
+/// Parts of a profile a snapshot doesn't have in full: their reads failed, or gave
+/// less than one entry per key. With `extras`, the color slots and macros count too.
+/// A backup that misses nothing here can put back everything this app can write.
+pub fn missing_parts(s: &Snapshot, extras: bool) -> Vec<&'static str> {
+    let keys: Vec<usize> = s.key_names.iter().enumerate().filter(|(_, n)| !n.is_empty()).map(|(i, _)| i).collect();
+    let every_key = |len: usize| !keys.is_empty() && keys.iter().all(|&i| i < len);
     let mut out = Vec::new();
     if s.led.is_none() {
         out.push("the lighting");
     }
+    // 0 is what a failed read gives; no keyboard polls at 0 Hz.
+    if s.polling_rate == 0 {
+        out.push("the polling rate");
+    }
     if s.debounce.is_none() || s.options.is_none() || s.sleep.is_none() {
         out.push("the keyboard settings");
     }
-    if s.triggers.is_none() {
+    let triggers_ok = s.triggers.as_ref().is_some_and(|t| {
+        [&t.press, &t.lift, &t.rt_press, &t.rt_lift].iter().all(|v| every_key(v.len())) && every_key(t.modes.len())
+    });
+    if !triggers_ok {
         out.push("the actuation settings");
     }
-    if s.keymap.as_ref().is_none_or(|k| k.fn_layer.is_none()) {
+    let keymap_ok = s.keymap.as_ref().is_some_and(|k| every_key(k.base.len()) && k.fn_layer.as_ref().is_some_and(|f| every_key(f.len())));
+    if !keymap_ok {
         out.push("the key assignments");
     }
-    if s.snaptap.is_none() {
+    if !s.snaptap.as_ref().is_some_and(|v| every_key(v.len())) {
         out.push("the Snap-Tap pairs");
+    }
+    if extras {
+        let colors_ok = s.colors.as_ref().is_some_and(|c| c.len() == COLOR_SLOTS as usize && c.iter().all(|d| !d.is_empty()));
+        if !colors_ok {
+            out.push("the key colors");
+        }
+        let macros_ok = s.macros.as_ref().is_some_and(|m| m.len() == MACRO_SLOTS.len() && m.iter().zip(MACRO_SLOTS).all(|(m, slot)| m.slot == slot));
+        if !macros_ok {
+            out.push("the macros");
+        }
     }
     out
 }
@@ -2004,6 +2027,49 @@ pub fn snaptap_pairs(s: &Snapshot) -> Vec<(u8, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A snapshot that has every part, for three keys (position 0 has none).
+    fn full_snapshot() -> Snapshot {
+        let n = 3;
+        let slot = KeySlot::default();
+        Snapshot {
+            key_names: vec!["".into(), "Esc".into(), "Tab".into()],
+            polling_rate: 1000,
+            led: Some(Led { mode: 1, brightness: 4, speed: 2, rgb: [1, 2, 3], dazzle: false, slot: 0 }),
+            debounce: Some(1),
+            options: Some(Options { os_mode: 0, fn_layer: 0, anti_mistouch: false, rt_stability: 0, wasd_swap: false }),
+            sleep: Some(Sleep::default()),
+            triggers: Some(Triggers { press: vec![1; n], lift: vec![1; n], rt_press: vec![1; n], rt_lift: vec![1; n], modes: vec![0; n], ..Default::default() }),
+            keymap: Some(Keymap { base: vec![slot.clone(); n], fn_layer: Some(vec![slot; n]) }),
+            snaptap: Some(vec![0xFF; n]),
+            colors: Some(vec![vec![0; 6]; COLOR_SLOTS as usize]),
+            macros: Some(MACRO_SLOTS.iter().map(|&slot| Macro { slot, ..Default::default() }).collect()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn complete_backups() {
+        let s = full_snapshot();
+        assert!(missing_parts(&s, true).is_empty());
+        // A failed polling-rate read gives 0: that backup couldn't put the rate back.
+        let mut b = s.clone();
+        b.polling_rate = 0;
+        assert_eq!(missing_parts(&b, true), vec!["the polling rate"]);
+        // A table that stops short of the last key.
+        let mut b = s.clone();
+        b.keymap.as_mut().unwrap().base.truncate(2);
+        assert_eq!(missing_parts(&b, true), vec!["the key assignments"]);
+        let mut b = s.clone();
+        b.triggers.as_mut().unwrap().rt_lift.truncate(1);
+        assert_eq!(missing_parts(&b, true), vec!["the actuation settings"]);
+        // Colors and macros count only when asked for.
+        let mut b = s.clone();
+        b.colors = None;
+        b.macros.as_mut().unwrap().pop();
+        assert_eq!(missing_parts(&b, true), vec!["the key colors", "the macros"]);
+        assert!(missing_parts(&b, false).is_empty());
+    }
 
     /// "Reset" writes the keycap's keycode; a missing one would silence the key.
     #[test]
