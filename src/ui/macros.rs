@@ -69,6 +69,8 @@ struct Recording {
     events: Vec<(u8, bool, u64)>,
     controller: gtk::EventControllerKey,
     root: gtk::Widget,
+    /// Stops the recording when the window loses focus.
+    focus: Option<(gtk::Window, gtk::glib::SignalHandlerId)>,
 }
 
 impl Macros {
@@ -217,6 +219,10 @@ impl Macros {
     }
 
     fn wire(&self) {
+        // A recording takes every key pressed in the window: it stops when the page
+        // isn't shown any more, so it never goes on out of sight.
+        let m = self.clone();
+        self.page.connect_unmap(move |_| m.record.set_active(false));
         // Read the slots the first time the page is shown.
         let m = self.clone();
         self.page.connect_map(move |_| {
@@ -363,15 +369,30 @@ impl Macros {
             m.show_recording();
         });
         root.add_controller(controller.clone());
-        *self.recording.borrow_mut() = Some(Recording { start: Instant::now(), events: Vec::new(), controller, root });
+        // Keys pressed in other windows don't reach this one: stop instead of missing them.
+        let focus = root.downcast_ref::<gtk::Window>().map(|w| {
+            let m = self.clone();
+            let id = w.connect_is_active_notify(move |w| {
+                if !w.is_active() {
+                    m.record.set_active(false);
+                }
+            });
+            (w.clone(), id)
+        });
+        *self.recording.borrow_mut() = Some(Recording { start: Instant::now(), events: Vec::new(), controller, root, focus });
         self.record.set_label("Stop recording");
+        self.record.add_css_class("destructive-action");
         self.show_recording();
     }
 
     fn stop_recording(&self) {
         let Some(r) = self.recording.borrow_mut().take() else { return };
         r.root.remove_controller(&r.controller);
+        if let Some((w, id)) = r.focus {
+            w.disconnect(id);
+        }
         self.record.set_label("Record keys");
+        self.record.remove_css_class("destructive-action");
         if !r.events.is_empty() {
             let steps = macros::from_recording(&r.events, self.keep_timing.is_active(), self.delay.value() as u16);
             if let Some(x) = self.edit.borrow_mut().as_mut() {
