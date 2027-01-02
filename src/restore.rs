@@ -86,10 +86,17 @@ fn named(s: &Snapshot) -> impl Iterator<Item = usize> + '_ {
     s.key_names.iter().enumerate().filter(|(_, n)| !n.is_empty()).map(|(i, _)| i)
 }
 
+/// Whether `backup` was made from the same kind of keyboard as `cur`.
+pub fn same_keyboard(cur: &Snapshot, backup: &Snapshot) -> bool {
+    backup.device_id == cur.device_id && backup.vid == cur.vid && backup.pid == cur.pid
+}
+
+pub const OTHER_KEYBOARD: &str = "This backup is from a different keyboard, so it can't be restored on this one. Nothing was changed.";
+
 /// What must be written so the keyboard matches `backup`.
 pub fn plan(cur: &Snapshot, backup: &Snapshot) -> Vec<Change> {
     let mut out = Vec::new();
-    if backup.device_id != cur.device_id || backup.vid != cur.vid || backup.pid != cur.pid {
+    if !same_keyboard(cur, backup) {
         out.push(Change::NotRestorable("the backup is from a different keyboard".into()));
         return out;
     }

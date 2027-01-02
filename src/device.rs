@@ -1244,14 +1244,19 @@ impl Worker {
             }
             Cmd::PlanRestore(backup) => {
                 self.refresh()?;
-                let home = self.snap.as_ref().map(|s| s.profile).ok_or_else(|| anyhow!("not connected"))?;
+                let cur = self.snap.as_ref().ok_or_else(|| anyhow!("not connected"))?;
+                // Checked before anything switches profiles.
+                if !crate::restore::same_keyboard(cur, &backup) {
+                    return Err(anyhow!(crate::restore::OTHER_KEYBOARD));
+                }
+                let home = cur.profile;
                 // A backup of another profile is compared with that profile, as restoring
                 // switches there first; then the keyboard goes back to the profile it was on.
                 let other = backup.profile != home;
-                if other {
-                    self.switch_profile(backup.profile)?;
-                }
                 let planned = (|| -> Result<Vec<String>> {
+                    if other {
+                        self.switch_profile(backup.profile)?;
+                    }
                     let cur = self.snap.clone().ok_or_else(|| anyhow!("not connected"))?;
                     if cur.profile != backup.profile {
                         return Err(anyhow!("The keyboard didn't switch to profile {}, the backup's profile", backup.profile + 1));
@@ -1259,8 +1264,21 @@ impl Worker {
                     let cur = self.with_extras(cur, &backup);
                     Ok(crate::restore::plan(&cur, &backup).into_iter().map(|c| c.describe(&cur)).collect())
                 })();
+                // Back to the profile it was on, however far the above got (a failed
+                // switch may still have switched), and checked that it is there.
                 if other {
-                    self.switch_profile(home)?;
+                    let back = self.switch_profile(home).and_then(|_| Ok(stable_profile(self.kb()?)?.get()));
+                    if !matches!(back, Ok(p) if p == home) {
+                        let why = match back {
+                            Ok(p) => format!("it is on profile {}", p + 1),
+                            Err(e) => format!("{e:#}"),
+                        };
+                        return Err(anyhow!(
+                            "Comparing the backup needed profile {}, and the keyboard didn't go back to profile {} afterwards ({why}). Switch back on the Overview page.",
+                            backup.profile + 1,
+                            home + 1
+                        ));
+                    }
                 }
                 let mut changes = planned?;
                 if other {
@@ -1515,6 +1533,12 @@ impl Worker {
         use crate::restore::Change;
         use iot_driver::key_action::KeyAction;
         use monsgeek_transport::protocol::{Layer, MatrixPos};
+        // Nothing is switched or written for another keyboard's backup.
+        if let Some(cur) = &self.snap {
+            if !crate::restore::same_keyboard(cur, backup) {
+                return Err(anyhow!(crate::restore::OTHER_KEYBOARD));
+            }
+        }
         // Profile first: everything else belongs to the active profile.
         if let Some(cur) = &self.snap {
             if cur.profile != backup.profile {
